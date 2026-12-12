@@ -1,5 +1,3 @@
-<img src="docs/icon.png" width="96" alt="Puffy icon">
-
 # Puffy
 
 Puffy is an iPhone app for controlling a Puffco Peak Pro over Bluetooth. It's native, built for dark OLED screens, and needs no account or internet connection once it's installed.
