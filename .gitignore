@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.ipa
+Puffy.xcodeproj/
+App/Info.plist
+Activity/Info.plist

@@ -1,0 +1,37 @@
+{
+  "name": "Puffy",
+  "subtitle": "Control your Peak Pro from your iPhone",
+  "description": "Puffy controls a Puffco Peak Pro over Bluetooth. An independent project, not made or approved by Puffco.",
+  "iconURL": "https://raw.githubusercontent.com/w2log/puffy/main/docs/icon.png",
+  "website": "https://github.com/w2log/puffy",
+  "apps": [
+    {
+      "name": "Puffy",
+      "bundleIdentifier": "org.tl8.puffy",
+      "developerName": "w2log",
+      "subtitle": "Control your Peak Pro over Bluetooth",
+      "localizedDescription": "Puffy controls a Puffco Peak Pro over Bluetooth. It needs no account and makes no internet connections.\n\n• Live temperature, time left and battery\n• Heat profiles with a light editor for each zone\n• Heat curves that change the temperature during a session\n• Live Activity with Stop, +5 s and Restart\n• Session history and care reminders\n• Demo mode\n\nTested on a first-generation Peak Pro with firmware AW. The Puffco Proxy isn't supported.\n\nWhen installing, keep the app extension. It's the Live Activity.\n\nLosing the connection doesn't stop the heater: use the button on the Peak Pro. Puffy is an independent project, not made or approved by Puffco. Use it at your own risk.",
+      "iconURL": "https://raw.githubusercontent.com/w2log/puffy/main/docs/icon.png",
+      "category": "utilities",
+      "screenshots": [],
+      "versions": [
+        {
+          "version": "0.6.1",
+          "buildVersion": "8",
+          "date": "2026-12-12",
+          "localizedDescription": "First public version.",
+          "downloadURL": "https://github.com/w2log/puffy/releases/download/v0.6.1/Puffy-0.6.1.ipa",
+          "size": 1089819,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Puffy connects to your Peak Pro over Bluetooth."
+        }
+      }
+    }
+  ],
+  "news": []
+}

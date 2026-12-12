@@ -171,3 +171,7 @@ Puffy's Bluetooth code is its own, but it wouldn't exist without the people who 
 - [puff-studio](https://github.com/SoyMilkIsOk/puff-studio) and [puffco-py](https://github.com/SoyMilkIsOk/puffco-py)
 
 Puffco and Peak Pro are trademarks of their owner, and are only used here to say what Puffy works with.
+
+## License
+
+Puffy is released under the [MIT License](LICENSE).

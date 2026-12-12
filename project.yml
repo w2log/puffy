@@ -1,0 +1,60 @@
+# The Xcode project is generated from this file: run `xcodegen`.
+name: Puffy
+options:
+  bundleIdPrefix: org.tl8
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  PuffyKit:
+    path: PuffyKit
+settings:
+  base:
+    MARKETING_VERSION: "0.6.1"
+    CURRENT_PROJECT_VERSION: "8"
+targets:
+  PuffyActivity:
+    type: app-extension
+    platform: iOS
+    sources: [Activity, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.tl8.puffy.activity
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+    info:
+      path: Activity/Info.plist
+      properties:
+        CFBundleDisplayName: Puffy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  Puffy:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    dependencies:
+      - package: PuffyKit
+      - target: PuffyActivity
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.tl8.puffy
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Puffy
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSBluetoothAlwaysUsageDescription: Puffy connects to your Peak Pro over Bluetooth.
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [bluetooth-central]
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
