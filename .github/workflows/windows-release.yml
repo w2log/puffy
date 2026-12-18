@@ -82,4 +82,5 @@ jobs:
           gh release create $env:GITHUB_REF_NAME dist/* `
             --title "Puffy Companion $env:VERSION for Windows" `
             --notes $notes `
-            --verify-tag
+            --verify-tag `
+            --latest=false

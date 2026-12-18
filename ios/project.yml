@@ -33,6 +33,8 @@ targets:
     type: application
     platform: iOS
     sources: [App, Shared]
+    # A shared scheme, so xcodebuild can archive on GitHub Actions.
+    scheme: {}
     dependencies:
       - package: PuffyKit
       - target: PuffyActivity

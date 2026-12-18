@@ -1,0 +1,138 @@
+name: iOS app
+
+# Push a tag like ios-v0.6.2 to build, test and publish a release, then add it to source.json.
+# Write what changed in an annotated tag: git tag -a ios-v0.6.2 -m "What changed"
+# Run it by hand from the Actions tab to build without releasing.
+on:
+  push:
+    tags:
+      - "ios-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' ios/project.yml)
+          build=$(sed -n 's/^ *CURRENT_PROJECT_VERSION: "\(.*\)"/\1/p' ios/project.yml)
+          min_os=$(sed -n '/deploymentTarget:/,/iOS:/s/^ *iOS: "\(.*\)"/\1/p' ios/project.yml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "min_os=$min_os" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "${GITHUB_REF_NAME#ios-v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match MARKETING_VERSION in ios/project.yml ($version)."
+            exit 1
+          fi
+
+      - name: Test PuffyKit
+        working-directory: PuffyKit
+        run: swift test
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen
+
+      - name: Build
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -project Puffy.xcodeproj \
+            -scheme Puffy \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Puffy.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # Unsigned: AltStore, SideStore, iloader and Sideloadly sign it with the user's Apple Account.
+      - name: Package the .ipa
+        id: ipa
+        working-directory: ios
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Puffy.xcarchive/Products/Applications/Puffy.app dist/Payload/
+          test -d dist/Payload/Puffy.app/PlugIns/PuffyActivity.appex
+          (cd dist && zip -qry "Puffy-$VERSION.ipa" Payload && rm -rf Payload)
+          (cd dist && shasum -a 256 "Puffy-$VERSION.ipa" > SHA256SUMS.txt)
+          echo "name=Puffy-$VERSION.ipa" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -f %z "dist/Puffy-$VERSION.ipa")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: puffy-ios-${{ steps.version.outputs.version }}
+          path: ios/dist/*
+
+      - name: Read the release notes
+        if: github.ref_type == 'tag'
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          notes=$(git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | sed '/-----BEGIN/,$d')
+          if [ -z "$(echo "$notes" | tr -d '[:space:]')" ]; then notes="Puffy $VERSION."; fi
+          printf '%s\n' "$notes" > "$RUNNER_TEMP/notes.txt"
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            cat "$RUNNER_TEMP/notes.txt"
+            echo
+            echo "Install it with AltStore Classic or SideStore from the Puffy source, or sideload **Puffy-$VERSION.ipa** with iloader or Sideloadly. See [the iPhone guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/ios.md#installing)."
+          } > "$RUNNER_TEMP/release.md"
+          gh release create "$GITHUB_REF_NAME" ios/dist/* \
+            --title "Puffy $VERSION for iPhone" \
+            --notes-file "$RUNNER_TEMP/release.md" \
+            --verify-tag \
+            --latest
+
+      - name: Add the version to source.json
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD: ${{ steps.version.outputs.build }}
+          MIN_OS: ${{ steps.version.outputs.min_os }}
+          SIZE: ${{ steps.ipa.outputs.size }}
+          IPA: ${{ steps.ipa.outputs.name }}
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$IPA"
+          jq --arg version "$VERSION" --arg build "$BUILD" --arg date "$(date -u +%Y-%m-%d)" \
+             --rawfile notes "$RUNNER_TEMP/notes.txt" --arg url "$url" \
+             --argjson size "$SIZE" --arg minos "$MIN_OS" '
+            .apps[0].versions |= (
+              map(select(.version != $version))
+              | [{
+                  version: $version,
+                  buildVersion: $build,
+                  date: $date,
+                  localizedDescription: ($notes | rtrimstr("\n")),
+                  downloadURL: $url,
+                  size: $size,
+                  minOSVersion: $minos
+                }] + .
+            )' source.json > "$RUNNER_TEMP/source.json"
+          mv "$RUNNER_TEMP/source.json" source.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          git commit -m "Add Puffy $VERSION to the AltStore source"
+          git push origin main
