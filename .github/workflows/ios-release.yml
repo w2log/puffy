@@ -14,9 +14,43 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Xcode 27 image, Apple Silicon only. The iPhone Duo's inner display needs the iOS 27.1 SDK.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
+
+      - name: Pick Xcode 27.1 or later
+        run: |
+          best=""
+          best_version=""
+          for app in /Applications/Xcode_27*.app; do
+            [ -d "$app" ] || continue
+            case "$app" in *[Bb]eta*|*RC*|*Release_Candidate*) continue ;; esac
+            version=$(defaults read "$app/Contents/Info" CFBundleShortVersionString 2>/dev/null) || continue
+            if [ -z "$best_version" ] || [ "$(printf '%s\n%s\n' "$best_version" "$version" | sort -V | tail -1)" = "$version" ]; then
+              best="$app"
+              best_version="$version"
+            fi
+          done
+          if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "27.1" "$best_version" | sort -V | head -1)" != "27.1" ]; then
+            echo "::error::No stable Xcode 27.1 or later on this runner. Found: $(ls -d /Applications/Xcode*.app 2>/dev/null | tr '\n' ' ')"
+            exit 1
+          fi
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          if [ "$(printf '%s\n%s\n' "27.1" "$sdk" | sort -V | head -1)" != "27.1" ]; then
+            echo "::error::The iOS SDK is $sdk; the iPhone Duo needs 27.1 or later."
+            exit 1
+          fi
+
+      - name: Install tools
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v jq >/dev/null || brew install jq
+          xcodegen --version
+          jq --version
 
       - name: Read the version
         id: version
@@ -38,9 +72,7 @@ jobs:
 
       - name: Generate the Xcode project
         working-directory: ios
-        run: |
-          brew install xcodegen
-          xcodegen
+        run: xcodegen
 
       - name: Build
         working-directory: ios
