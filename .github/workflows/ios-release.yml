@@ -17,7 +17,7 @@ jobs:
     # Xcode 27 image, Apple Silicon only. The iPhone Duo's inner display needs the iOS 27.1 SDK.
     runs-on: xcode-27
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Pick Xcode 27.1 or later
         run: |
@@ -102,7 +102,7 @@ jobs:
           echo "name=Puffy-$VERSION.ipa" >> "$GITHUB_OUTPUT"
           echo "size=$(stat -f %z "dist/Puffy-$VERSION.ipa")" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: puffy-ios-${{ steps.version.outputs.version }}
           path: ios/dist/*
