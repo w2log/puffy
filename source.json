@@ -20,7 +20,7 @@
           "buildVersion": "8",
           "date": "2026-12-12",
           "localizedDescription": "First public version.",
-          "downloadURL": "https://github.com/w2log/puffy/releases/download/0.6.1/Puffy-0.6.1.ipa",
+          "downloadURL": "https://github.com/w2log/puffy/releases/download/v0.6.1/Puffy-0.6.1.ipa",
           "size": 1089819,
           "minOSVersion": "17.0"
         }
