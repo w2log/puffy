@@ -150,9 +150,19 @@ Puffy has no account, ads or tracking, and makes no internet connections. Sessio
 
 ## Building it yourself
 
-You need a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+The repository has a folder for each platform:
+
+| Folder | What's in it |
+|---|---|
+| `ios` | The iPhone app and its Live Activity |
+| `PuffyKit` | The Swift package that talks to the Peak Pro. Shared by the Apple apps |
+| `windows` | Puffy Companion for Windows and the Stream Deck plugin. See [its README](windows/README.md) |
+| `docs`, `source.json` | The AltStore source and its images. They stay here, where AltStore looks for them |
+
+For the iPhone app you need a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
+cd ios
 xcodegen
 open Puffy.xcodeproj
 ```

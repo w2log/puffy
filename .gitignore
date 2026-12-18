@@ -3,6 +3,11 @@
 DerivedData/
 xcuserdata/
 *.ipa
-Puffy.xcodeproj/
-App/Info.plist
-Activity/Info.plist
+*.xcodeproj/
+ios/App/Info.plist
+ios/Activity/Info.plist
+
+# Windows companion builds
+windows/build/
+windows/out/
+windows/.vs/

@@ -1,4 +1,4 @@
-# The Xcode project is generated from this file: run `xcodegen`.
+# The Xcode project is generated from this file: run `xcodegen` in this folder.
 name: Puffy
 options:
   bundleIdPrefix: org.tl8
@@ -6,7 +6,7 @@ options:
     iOS: "17.0"
 packages:
   PuffyKit:
-    path: PuffyKit
+    path: ../PuffyKit
 settings:
   base:
     MARKETING_VERSION: "0.6.1"
