@@ -4,8 +4,9 @@ import SwiftUI
 struct LightEditor: View {
     let model: PeakModel
     @Binding var light: ProfileLight?
-    /// Kept as an option even if it has no name.
-    let originalAnimation: LightColor.Animation?
+    /// Used instead of `light` when set.
+    @Binding var theme: LightTheme?
+    let original: HeatProfile
     let background: Color
 
     @State private var isPreviewing = false
@@ -13,13 +14,22 @@ struct LightEditor: View {
 
     private struct Preview: Equatable {
         let light: ProfileLight?
+        let theme: LightTheme?
         let isOn: Bool
     }
 
     var body: some View {
         Group {
-            if let current = light {
+            if let theme {
+                ThemeEditor(
+                    theme: Binding(get: { self.theme ?? theme }, set: { self.theme = $0 }),
+                    layout: model.snapshot.info.lightLayout,
+                    isPreviewing: $isPreviewing, problem: problem, discard: discardTheme
+                )
+            } else if let current = light {
                 editor(current)
+            } else if let pattern = original.pattern {
+                themePreview(pattern)
             } else {
                 movingPattern
             }
@@ -27,7 +37,7 @@ struct LightEditor: View {
         .background(background)
         .navigationTitle("Lights")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: Preview(light: light, isOn: isPreviewing)) { await preview() }
+        .task(id: Preview(light: light, theme: theme, isOn: isPreviewing)) { await preview() }
         .onDisappear { model.endLightPreview() }
     }
 
@@ -51,7 +61,7 @@ struct LightEditor: View {
                         Text("Effect")
                         Spacer()
                         Picker("Effect", selection: animation) {
-                            if originalAnimation == .unchanged {
+                            if original.light?.animation == .unchanged {
                                 Text("Default").tag(LightColor.Animation.unchanged)
                             }
                             Text("Steady").tag(LightColor.Animation.steady)
@@ -71,6 +81,12 @@ struct LightEditor: View {
                             .foregroundStyle(Color.stop)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    Button("Make it move") {
+                        theme = LightTheme(current)
+                        light = nil
+                    }
+                    .buttonStyle(WideButtonStyle())
+                    .padding(.top, 16)
                 }
                 .padding(24)
             }
@@ -82,17 +98,47 @@ struct LightEditor: View {
             Text("This profile has a moving pattern, which Puffy can't edit.")
                 .foregroundStyle(Color.secondaryText)
                 .multilineTextAlignment(.center)
-            Button("Replace with colors") {
-                light = ProfileLight(
-                    layout: model.snapshot.info.lightLayout,
-                    color: LightColor(red: 255, green: 255, blue: 255, animation: .steady)
-                )
-            }
-            .buttonStyle(WideButtonStyle())
+            replaceButton
         }
         .padding(24)
         .frame(maxWidth: 480, maxHeight: .infinity)
         .frame(maxWidth: .infinity)
+    }
+
+    private var replaceButton: some View {
+        Button("Replace with colors") {
+            light = ProfileLight(
+                layout: model.snapshot.info.lightLayout,
+                color: LightColor(red: 255, green: 255, blue: 255, animation: .steady)
+            )
+        }
+        .buttonStyle(WideButtonStyle())
+    }
+
+    private func discardTheme() {
+        theme = nil
+        light = original.light
+    }
+
+    private func themePreview(_ pattern: LightPattern) -> some View {
+        FoldLayout(compactShare: 0.5) {
+            MovingPeakDrawing(pattern: pattern, layout: model.snapshot.info.lightLayout)
+                .frame(maxWidth: 260, maxHeight: 300)
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } second: {
+            VStack(spacing: 24) {
+                ThemeStrip(pattern: pattern).frame(height: 20)
+                Text("Saving changes replaces this theme. To keep it, save a copy under Profiles first.")
+                    .foregroundStyle(Color.secondaryText)
+                    .multilineTextAlignment(.center)
+                Spacer(minLength: 0)
+                Button("Edit theme") { theme = LightTheme(pattern) }
+                    .buttonStyle(WideButtonStyle(background: .white, foreground: .black))
+                replaceButton
+            }
+            .padding(24)
+        }
     }
 
     private func allZones(_ current: ProfileLight) -> Binding<Color> {
@@ -114,7 +160,7 @@ struct LightEditor: View {
     }
 
     private func preview() async {
-        guard isPreviewing, let light else {
+        guard isPreviewing, light != nil || theme != nil else {
             model.endLightPreview()
             return
         }
@@ -124,10 +170,42 @@ struct LightEditor: View {
         } catch {
             return
         }
-        let result = await model.previewLight(light)
+        let result: String?
+        if let theme {
+            result = await model.previewTheme(theme)
+        } else if let light {
+            result = await model.previewLight(light)
+        } else {
+            return
+        }
         guard !Task.isCancelled else { return }
         problem = result
         if result != nil { isPreviewing = false }
+    }
+}
+
+struct MovingPeakDrawing: View {
+    let pattern: LightPattern
+    let layout: LightLayout
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+            let seconds = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+            PeakDrawing(light: pattern.light(layout: layout, seconds: seconds))
+        }
+    }
+}
+
+/// The theme's colors in order.
+struct ThemeStrip: View {
+    let pattern: LightPattern
+
+    var body: some View {
+        LinearGradient(colors: pattern.colors.map { Color($0) }, startPoint: .leading, endPoint: .trailing)
+            .clipShape(.capsule)
+            .accessibilityHidden(true)
     }
 }
 

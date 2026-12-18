@@ -55,6 +55,8 @@ final class PeakModel {
     /// The demo gets its own, which is never saved.
     private(set) var history: HistoryStore
     private(set) var care: CareStore
+    private(set) var library: ProfileLibrary
+    private(set) var isSwapping = false
     private(set) var logSync = LogSync.none
 
     var sheet: Sheet?
@@ -70,6 +72,7 @@ final class PeakModel {
     @ObservationIgnored private(set) var peak: PeakPro?
     @ObservationIgnored private let ownHistory = HistoryStore(file: HistoryStore.standardFile)
     @ObservationIgnored private let ownCare = CareStore(file: CareStore.standardFile)
+    @ObservationIgnored private let ownLibrary = ProfileLibrary(file: ProfileLibrary.standardFile)
     @ObservationIgnored private var recorder = SessionRecorder()
 
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -115,6 +118,7 @@ final class PeakModel {
     init() {
         history = ownHistory
         care = ownCare
+        library = ownLibrary
     }
 
     // MARK: Connection
@@ -223,6 +227,7 @@ final class PeakModel {
         activity.endAll()
         history = ownHistory
         care = ownCare
+        library = ownLibrary
         isCleaningDone = false
         guard let peak else { return }
         self.peak = nil
@@ -264,6 +269,7 @@ final class PeakModel {
         isDemo = target.device == nil
         current = target.device ?? SavedPeak(id: UUID(), name: "Demo Peak")
         history = isDemo ? HistoryStore(file: nil) : ownHistory
+        library = isDemo ? ProfileLibrary(file: nil) : ownLibrary
         phase = reconnecting ? .reconnecting(wasHeating: false, bluetoothIsOff: false) : .connecting
         run { [self] in
             await closing?.value
@@ -549,6 +555,82 @@ final class PeakModel {
     }
 
     /// Returns an error message, or nil on success.
+    func save(_ edited: HeatProfile, to saved: SavedProfile) -> String? {
+        do {
+            var next = saved
+            try next.apply(edited, layout: snapshot.info.lightLayout)
+            try library.save(next)
+            return nil
+        } catch let error as PeakError {
+            return explain(error)
+        } catch {
+            return Self.phoneProblem
+        }
+    }
+
+    func delete(_ profile: SavedProfile) {
+        do {
+            try library.delete(profile)
+        } catch {
+            message = Self.phoneProblem
+        }
+    }
+
+    func saveCopy(ofSlot slot: Int) {
+        let library = library
+        perform { [self] in
+            let copy = try await $0.savedProfile(slot: slot)
+            do {
+                try library.save(copy)
+            } catch {
+                message = Self.phoneProblem
+            }
+        }
+    }
+
+    /// The slot's profile moves to the phone first, so a dropped connection can't lose it.
+    func swap(_ saved: SavedProfile, withSlot slot: Int) {
+        guard let peak, !isSwapping, !isInSession else { return }
+        let chamber = snapshot.info.chamber
+        if saved.vapor == .extreme, chamber == .classic || chamber == .threeD {
+            message = "\(saved.title) uses Extreme vapor, which needs a 3DXL chamber."
+            return
+        }
+        isSwapping = true
+        Task {
+            defer { isSwapping = false }
+            let library = library
+            do {
+                try saved.check()
+                let outgoing = try await peak.savedProfile(slot: slot)
+                do {
+                    try outgoing.check()
+                } catch {
+                    message = "\(outgoing.title) is outside Puffy's limits, so Puffy couldn't put it back later. \(explain(error))"
+                    return
+                }
+                do {
+                    try library.save(outgoing, before: saved)
+                } catch {
+                    message = Self.phoneProblem
+                    return
+                }
+                do {
+                    try await peak.replace(slot: slot, with: saved)
+                } catch {
+                    message = "The swap didn't finish. \(explain(error)) Both profiles are under Saved."
+                    return
+                }
+                try? library.delete(saved)
+            } catch {
+                report(error, from: peak)
+            }
+        }
+    }
+
+    private static let phoneProblem = "That couldn't be saved on this iPhone."
+
+    /// Returns an error message, or nil on success.
     func previewLight(_ light: ProfileLight) async -> String? {
         guard let peak else { return "The Peak Pro disconnected." }
         do {
@@ -556,6 +638,28 @@ final class PeakModel {
             return nil
         } catch {
             return explain(error)
+        }
+    }
+
+    /// Returns an error message, or nil on success.
+    func previewTheme(_ theme: LightTheme) async -> String? {
+        guard let peak else { return "The Peak Pro disconnected." }
+        do {
+            try await peak.preview(theme)
+            return nil
+        } catch {
+            return explain(error)
+        }
+    }
+
+    /// Nil when it failed.
+    func lightReport() async -> String? {
+        guard let peak else { return nil }
+        do {
+            return try await peak.lightReport()
+        } catch {
+            report(error, from: peak)
+            return nil
         }
     }
 

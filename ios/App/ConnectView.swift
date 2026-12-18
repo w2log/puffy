@@ -11,7 +11,7 @@ struct WelcomeView: View {
         } second: {
             VStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button("Add your Peak Pro") { model.sheet = .addDevice }
+                Button("Add your Peak Pro", action: model.showAddDevice)
                     .buttonStyle(WideButtonStyle(background: .white, foreground: .black))
                 Button("Try the demo", action: model.connectDemo).buttonStyle(QuietButtonStyle())
             }
@@ -72,7 +72,7 @@ struct OfflineView: View {
         case .reconnecting(wasHeating: true, _): "The connection dropped during a session. \(PeakModel.sessionWarning)"
         case .reconnecting(_, bluetoothIsOff: true): "Turn Bluetooth on and Puffy connects by itself."
         case .reconnecting where model.step == nil || model.step == .connecting:
-            "It connects by itself once the Peak Pro is on, nearby and not in use by the Puffco app."
+            "It connects by itself once the Peak Pro is on and nearby."
         case .failed(let reason): reason
         default: nil
         }
@@ -102,6 +102,15 @@ struct OfflineView: View {
     }
 }
 
+extension PeakModel {
+    /// Without the slide. The sheet is black on black, so only its text would seem to fly in.
+    func showAddDevice() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { sheet = .addDevice }
+    }
+}
+
 struct AddDeviceView: View {
     let model: PeakModel
     let background: Color
@@ -120,8 +129,6 @@ struct AddDeviceView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(24)
-                .animation(.easeInOut(duration: 0.25), value: picked)
-                .animation(.easeInOut(duration: 0.25), value: model.found)
             }
             .scrollBounceBehavior(.basedOnSize)
             .background(background)
@@ -150,9 +157,8 @@ struct AddDeviceView: View {
 
     @ViewBuilder private var search: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Step(number: 1, text: "Close the Puffco app. Only one app can be connected.")
-            Step(number: 2, text: "Hold the Peak Pro's button until it glows blue.")
-            Step(number: 3, text: "Pick it here when it shows up.")
+            Step(number: 1, text: "Hold the Peak Pro's button until it glows blue.")
+            Step(number: 2, text: "Pick it here when it shows up.")
         }
         if let problem = model.searchProblem {
             VStack(alignment: .leading, spacing: 16) {

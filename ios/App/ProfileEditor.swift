@@ -5,15 +5,23 @@ struct ProfileEditor: View {
     let model: PeakModel
     let original: HeatProfile
     let background: Color
+    let isNew: Bool
+    /// Returns an error message, or nil on success.
+    let store: (HeatProfile) async -> String?
 
     @State private var draft: HeatProfile
     @State private var problem: String?
     @State private var isSaving = false
     @Environment(\.dismiss) private var dismiss
 
-    init(model: PeakModel, profile: HeatProfile, background: Color) {
+    init(
+        model: PeakModel, profile: HeatProfile, background: Color, isNew: Bool = false,
+        store: @escaping (HeatProfile) async -> String?
+    ) {
         self.model = model
         self.background = background
+        self.isNew = isNew
+        self.store = store
         original = profile
         _draft = State(initialValue: profile)
     }
@@ -36,6 +44,8 @@ struct ProfileEditor: View {
                         value: $draft.seconds, range: Limits.seconds
                     )
 
+                    if let level = draft.vapor { vapor(level) }
+                    if let boost = draft.boost { boostSettings(boost) }
                     if draft.canEditLight { lights }
                     if let problem { Text(problem).foregroundStyle(Color.stop) }
                 }
@@ -48,7 +58,7 @@ struct ProfileEditor: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save).disabled(isSaving || draft == original)
+                    Button("Save", action: save).disabled(isSaving || (draft == original && !isNew))
                 }
             }
         }
@@ -100,11 +110,72 @@ struct ProfileEditor: View {
         return first...last
     }
 
+    private func vapor(_ level: VaporLevel) -> some View {
+        // Extreme is meant for the 3DXL. Saved profiles aren't tied to a chamber.
+        let isLimited = draft.slot >= 0 && model.snapshot.info.chamber != .xl && original.vapor != .extreme
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Vapor control").foregroundStyle(Color.secondaryText)
+            Picker("Vapor control", selection: Binding(get: { level }, set: { draft.vapor = $0 })) {
+                ForEach(VaporLevel.allCases.filter { $0 != .extreme || !isLimited }, id: \.self) {
+                    Text($0.title).tag($0)
+                }
+            }
+            .pickerStyle(.segmented)
+            if isLimited {
+                Text("Extreme needs a 3DXL chamber.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.secondaryText)
+            }
+        }
+    }
+
+    private func boostSettings(_ boost: Boost) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Boost").foregroundStyle(Color.secondaryText)
+                Spacer()
+                if boost != .standard {
+                    RowButton("Reset") { draft.boost = .standard }.accessibilityLabel("Reset boost")
+                }
+            }
+            .frame(minHeight: 44)
+            Stepper(value: boostHeat, in: 0...model.displayedBoost(Boost(fahrenheit: 36, seconds: 0)), step: 1) {
+                boostRow("Heat", "+\(Int(model.displayedBoost(boost).rounded()))°")
+            }
+            Stepper(value: boostTime, in: Boost.secondsRange, step: 1) {
+                boostRow("Time", "+\(Int(boost.seconds.rounded())) s")
+            }
+            Text("Press the Peak Pro's button twice during a session to boost.")
+                .font(.footnote)
+                .foregroundStyle(Color.secondaryText)
+        }
+    }
+
+    private func boostRow(_ label: String, _ text: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(text).monospacedDigit()
+        }
+        .padding(.trailing, 12)
+    }
+
+    private var boostHeat: Binding<Float> {
+        Binding(
+            get: { draft.boost.map { model.displayedBoost($0).rounded() } ?? 0 },
+            set: { draft.boost?.fahrenheit = min(36, model.usesCelsius ? $0 * 9 / 5 : $0) }
+        )
+    }
+
+    private var boostTime: Binding<Float> {
+        Binding(get: { draft.boost?.seconds ?? 0 }, set: { draft.boost?.seconds = $0 })
+    }
+
     private var lights: some View {
         NavigationLink {
             LightEditor(
-                model: model, light: $draft.light, originalAnimation: original.light?.animation,
-                background: background
+                model: model, light: $draft.light, theme: $draft.theme,
+                original: original, background: background
             )
         } label: {
             HStack(spacing: 6) {
@@ -117,6 +188,8 @@ struct ProfileEditor: View {
                             .strokeBorder(.white.opacity(0.18))
                             .frame(width: 14, height: 14)
                     }
+                } else if let pattern = draft.shownPattern {
+                    ThemeStrip(pattern: pattern).frame(width: 96, height: 14)
                 } else {
                     Text("Moving pattern").foregroundStyle(Color.secondaryText)
                 }
@@ -138,7 +211,7 @@ struct ProfileEditor: View {
         isSaving = true
         problem = nil
         Task {
-            problem = await model.save(draft)
+            problem = await store(draft)
             isSaving = false
             if problem == nil { dismiss() }
         }

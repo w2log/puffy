@@ -5,11 +5,11 @@ struct RootView: View {
     @Bindable var model: PeakModel
     let library: CurveLibrary
     /// Lives here because the tabs go away during a session.
-    @State private var tab = Tab.session
+    @State private var tab = Tab.home
 
     @Environment(\.horizontalSizeClass) private var width
 
-    private enum Tab { case session, curves, history, device }
+    private enum Tab { case home, profiles, curves, history, device }
 
     var body: some View {
         ZStack {
@@ -22,9 +22,12 @@ struct RootView: View {
                 SessionView(model: model)
             } else {
                 TabView(selection: $tab) {
-                    sessionTab
-                        .tabItem { Label("Session", systemImage: "flame") }
-                        .tag(Tab.session)
+                    homeTab
+                        .tabItem { Label("Home", systemImage: "house") }
+                        .tag(Tab.home)
+                    ProfilesView(model: model)
+                        .tabItem { Label("Profiles", systemImage: "flame") }
+                        .tag(Tab.profiles)
                     CurvesView(model: model, library: library)
                         .tabItem { Label("Curves", systemImage: "chart.xyaxis.line") }
                         .tag(Tab.curves)
@@ -65,7 +68,7 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private var sessionTab: some View {
+    @ViewBuilder private var homeTab: some View {
         if model.phase == .connected {
             ReadyView(model: model)
         } else {

@@ -3,8 +3,6 @@ import SwiftUI
 
 struct ReadyView: View {
     let model: PeakModel
-    @State private var editing: HeatProfile?
-    @Environment(\.horizontalSizeClass) private var width
 
     private var accent: Color { .accent(model.selectedProfile?.color) }
 
@@ -29,8 +27,7 @@ struct ReadyView: View {
                         ProfileRow(
                             model: model,
                             profile: profile,
-                            isSelected: profile.slot == model.snapshot.selectedSlot,
-                            edit: { editing = profile }
+                            isSelected: profile.slot == model.snapshot.selectedSlot
                         )
                     }
                 }
@@ -50,9 +47,6 @@ struct ReadyView: View {
                 .background(.black)
             }
         }
-        .sheet(item: $editing) { profile in
-            ProfileEditor(model: model, profile: profile, background: .sheet(width))
-        }
     }
 }
 
@@ -60,34 +54,29 @@ private struct ProfileRow: View {
     let model: PeakModel
     let profile: HeatProfile
     let isSelected: Bool
-    let edit: () -> Void
 
     var body: some View {
-        HStack(spacing: 16) {
-            Button { model.select(profile) } label: {
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(isSelected ? Color.accent(profile.color) : Color.clear)
-                        .frame(width: 8, height: 8)
-                    Text(profile.title).lineLimit(1)
-                    Spacer(minLength: 12)
-                    Text("\(model.temperature(profile.celsius))  \(Int(profile.seconds.rounded())) s")
-                        .monospacedDigit()
-                }
-                .foregroundStyle(isSelected ? Color.white : Color.secondaryText)
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+        Button { model.select(profile) } label: {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(isSelected ? Color.accent(profile.color) : Color.clear)
+                    .frame(width: 8, height: 8)
+                Text(profile.title).lineLimit(1)
+                Spacer(minLength: 12)
+                Text("\(model.temperature(profile.celsius))  \(Int(profile.seconds.rounded())) s")
+                    .monospacedDigit()
             }
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-            RowButton("Edit", action: edit)
-                .accessibilityLabel("Edit \(profile.title)")
+            .foregroundStyle(isSelected ? Color.white : Color.secondaryText)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .buttonStyle(.plain)
     }
 }
 
 extension HeatProfile {
-    var title: String { name.isEmpty ? "Profile \(slot + 1)" : name }
+    var title: String { !name.isEmpty ? name : slot < 0 ? "Untitled" : "Profile \(slot + 1)" }
 }
 
 struct SessionView: View {

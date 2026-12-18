@@ -41,6 +41,16 @@ extension PeakModel {
         usesCelsius ? value : Temperature.celsius(fahrenheit: value)
     }
 
+    /// e.g. "+10° 15 s"
+    func boostText(_ boost: Boost) -> String {
+        "+\(Int(displayedBoost(boost).rounded()))° \(Int(boost.seconds.rounded())) s"
+    }
+
+    /// A difference, so there's no 32 to add.
+    func displayedBoost(_ boost: Boost) -> Float {
+        usesCelsius ? boost.fahrenheit * 5 / 9 : boost.fahrenheit
+    }
+
     func explain(_ error: Error) -> String {
         switch error {
         case BluetoothError.poweredOff:
@@ -50,13 +60,13 @@ extension PeakModel {
         case BluetoothError.unsupported:
             "This device has no Bluetooth."
         case BluetoothError.timedOut(.connecting), BluetoothError.deviceNotFound:
-            "Couldn't connect. Close the Puffco app, then hold the Peak Pro's button until it glows blue and try again."
+            "Couldn't connect. Hold the Peak Pro's button until it glows blue and try again."
         case BluetoothError.timedOut(.pairing), BluetoothError.pairingRefused:
             "Pairing didn't finish. Hold the Peak Pro's button until it glows blue, then accept the pairing request."
         case BluetoothError.pairingOutdated:
             "The Peak Pro no longer knows this iPhone. Forget it in Settings, Bluetooth, then connect again."
         case BluetoothError.firmwareTooOld:
-            "The Peak Pro's firmware is too old. Update it in the Puffco app first."
+            "The Peak Pro's firmware is too old. Update it first."
         case BluetoothError.notAPeakPro, PeakError.notAPeakPro:
             "This isn't a Peak Pro."
         case BluetoothError.disconnected:
@@ -81,6 +91,8 @@ extension PeakModel {
             "That name is too long."
         case PeakError.boostLimit:
             "The Peak Pro won't add more heat to this session."
+        case PeakError.boostOutOfRange:
+            "The temperature and boost together can't go over \(temperature(Limits.celsius.upperBound))."
         case PeakError.notDuringCurve:
             "A curve has a fixed length."
         case PeakError.notDuringCleaning:

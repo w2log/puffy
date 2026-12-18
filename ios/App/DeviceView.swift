@@ -1,5 +1,6 @@
 import PuffyKit
 import SwiftUI
+import UIKit
 
 struct DeviceView: View {
     @Bindable var model: PeakModel
@@ -93,7 +94,7 @@ struct DeviceView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Button { model.sheet = .addDevice } label: {
+            Button(action: model.showAddDevice) {
                 Text("Add a Peak Pro")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(.rect)
@@ -203,6 +204,7 @@ struct DeviceView: View {
             VStack(spacing: 8) {
                 Button("Sleep", action: model.sleep).buttonStyle(WideButtonStyle())
                 Button("Turn off") { isConfirmingPowerOff = true }.buttonStyle(WideButtonStyle())
+                CopyLightsButton(model: model)
                 Button(model.isDemo ? "Leave demo" : "Disconnect", action: model.disconnect)
                     .buttonStyle(QuietButtonStyle())
             }
@@ -238,7 +240,7 @@ struct DeviceView: View {
         switch info.chamber {
         case .none: "Not attached"
         case .classic: "Classic"
-        case .xl: "XL"
+        case .xl: "3DXL"
         case .threeD: "3D"
         case .unknown: "Unknown"
         }
@@ -248,5 +250,27 @@ struct DeviceView: View {
         let build = info.firmwareBuild
         guard let letters = info.firmwareLetters else { return build.isEmpty ? "Unknown" : build }
         return build.isEmpty ? letters : "\(letters)-\(build)"
+    }
+}
+
+private struct CopyLightsButton: View {
+    let model: PeakModel
+    @State private var isReading = false
+    @State private var isCopied = false
+
+    var body: some View {
+        Button(isReading ? "Reading lights" : isCopied ? "Light data copied" : "Copy light data") {
+            isReading = true
+            isCopied = false
+            Task {
+                if let report = await model.lightReport() {
+                    UIPasteboard.general.string = report
+                    isCopied = true
+                }
+                isReading = false
+            }
+        }
+        .buttonStyle(QuietButtonStyle())
+        .disabled(isReading)
     }
 }
