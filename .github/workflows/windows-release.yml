@@ -1,0 +1,85 @@
+name: Windows companion
+
+# Push a tag like windows-v0.3.4 to build, test and publish a release.
+# Run it by hand from the Actions tab to build without releasing.
+on:
+  push:
+    tags:
+      - "windows-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Read the version
+        id: version
+        run: |
+          $line = Select-String -Path CMakeLists.txt -Pattern 'project\(PuffyCompanion VERSION ([0-9.]+)'
+          $version = $line.Matches[0].Groups[1].Value
+          "version=$version" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tagVersion = $env:GITHUB_REF_NAME -replace '^windows-v', ''
+            if ($tagVersion -ne $version) {
+              throw "Tag $env:GITHUB_REF_NAME does not match the version in windows/CMakeLists.txt ($version)."
+            }
+          }
+
+      - name: Configure
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: build\puffy-tests.exe
+
+      - name: Collect the files
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build\PuffySetup.exe dist\
+          Copy-Item build\dev.puffy.peak.streamDeckPlugin dist\
+          Copy-Item build\puffy-companion.exe dist\
+          Get-ChildItem dist | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: puffy-companion-${{ steps.version.outputs.version }}
+          path: windows/dist/*
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $notes = @"
+          Puffy Companion $env:VERSION for Windows 10 and 11.
+
+          - **PuffySetup.exe**: the installer, with the companion and the Stream Deck plugin. No administrator rights needed.
+          - **puffy-companion.exe**: the companion on its own, without installing.
+          - **dev.puffy.peak.streamDeckPlugin**: the Stream Deck plugin on its own.
+          "@
+          gh release create $env:GITHUB_REF_NAME dist/* `
+            --title "Puffy Companion $env:VERSION for Windows" `
+            --notes $notes `
+            --verify-tag
