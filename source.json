@@ -16,6 +16,15 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "0.6.2",
+          "buildVersion": "9",
+          "date": "2026-12-18",
+          "localizedDescription": "• Keep more heat profiles on your iPhone and swap them with the four on the Peak Pro. The profile is saved to the phone first, so a dropped connection can't lose it.\n• A theme editor for moving lights, with a color timeline, styles and speed. Downloaded themes can be edited too and keep working in another slot.\n• Each profile now has vapor control and its own boost for a double press of the button.",
+          "downloadURL": "https://github.com/w2log/puffy/releases/download/ios-v0.6.2/Puffy-0.6.2.ipa",
+          "size": 844793,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.6.1",
           "buildVersion": "8",
           "date": "2026-12-12",
