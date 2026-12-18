@@ -2,7 +2,7 @@
 
 A small Windows app that controls a Peak Pro over Bluetooth and sets up the Puffy Stream Deck plugin. Native C++20, no runtime to install.
 
-Work in progress. The window (`puffy-companion.exe`) connects to a Peak Pro, shows the live temperature, starts and stops sessions, adds heat and time, picks profiles and sets their light colors, and cleans the chamber. Escape stops a session. `--demo` starts it with a simulated Peak.
+The window (`puffy-companion.exe`) connects to a Peak Pro, shows the live temperature, starts and stops sessions, adds heat and time, picks profiles and sets their light colors, and cleans the chamber. Escape stops a session. `--demo` starts it with a simulated Peak.
 
 ## Installing
 
@@ -10,9 +10,9 @@ Work in progress. The window (`puffy-companion.exe`) connects to a Peak Pro, sho
 
 Closing the window keeps Puffy running in the notification area, so Stream Deck keeps working. Right-click its icon to stop a session, turn **Start with Windows** on or off, or quit. The icon turns orange while the Peak heats, and its tooltip shows the temperature and battery. Started with Windows, it waits there without opening the window. Only one copy runs at a time: starting it again shows the window.
 
-The first time it opens on a PC with Stream Deck, it walks through adding the plugin, adding a profile and starting with Windows. **Skip for now** or **Done** marks it finished.
+The first time it opens on a PC with Stream Deck, it offers to install the plugin and to start with Windows. **Skip for now** or **Done** marks it finished. `puffy-companion.exe --setup` opens it again.
 
-Uninstall from Apps & features. It can also remove Puffy's settings and layouts. A profile still lent to cleaning keeps its backup, so it comes back on the next connection.
+Uninstall from Apps & features. It removes the Stream Deck plugin too, and can also remove Puffy's settings and layouts. Puffy keys already on your Stream Deck stay until you delete them there. A profile still lent to cleaning keeps its backup, so it comes back on the next connection.
 
 ## Cleaning
 
@@ -42,6 +42,8 @@ The plugin (`puffy-plugin.exe`) never talks to the Peak. Every press goes to the
 
 ## Layout
 
+The code is in [`windows`](../windows).
+
 | Folder | What's in it |
 |---|---|
 | `src/protocol` | Lorax framing and unlock, device fields, models and CBOR. Ported from `PuffyKit/Sources/PuffyKit/Protocol` and `Device/Models.swift` |
@@ -58,7 +60,11 @@ The plugin (`puffy-plugin.exe`) never talks to the Peak. Every press goes to the
 
 ## Building
 
-You need Visual Studio 2022 or its Build Tools, with the C++ workload and a Windows 10/11 SDK. In a Developer PowerShell:
+You need Visual Studio 2022 or its Build Tools, with the C++ workload and a Windows 10/11 SDK. In a Developer PowerShell, from the `windows` folder:
+
+```powershell
+cd windows
+```
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -72,7 +78,21 @@ cmake --build build
 build\puffy-tests.exe
 ```
 
-The build ends with `build\PuffySetup.exe`, which carries the companion and the plugin. `tools/make_icons.py` also draws the app and notification icons in `app`.
+The build ends with `build\PuffySetup.exe`, which carries the companion and the plugin. `windows/tools/make_icons.py` also draws the app and notification icons in `windows/app`.
+
+## Releasing
+
+[`.github/workflows/windows-release.yml`](../.github/workflows/windows-release.yml) builds and tests on GitHub, then publishes a release with `PuffySetup.exe`, `puffy-companion.exe`, the Stream Deck plugin and their SHA-256 sums. Raise the version in `windows/CMakeLists.txt` (and `PUFFY_PLUGIN_VERSION` if the plugin changed), commit, then push a tag that matches it:
+
+```powershell
+git tag windows-v0.3.4
+```
+
+```powershell
+git push origin windows-v0.3.4
+```
+
+The workflow stops if the tag and `CMakeLists.txt` disagree. Run it by hand from the Actions tab to build without releasing; the files are then kept as a workflow artifact.
 
 ## Trying it on a Peak Pro
 
