@@ -85,7 +85,18 @@ public actor SimulatedPeak: Link {
             set(PeakFields.profileTemperature(slot), Temperature.celsius(fahrenheit: profile.1))
             set(PeakFields.profileTime(slot), profile.2)
             set(PeakFields.profileLight(slot), profile.3.wire)
+            set(PeakFields.profileVapor(slot), VaporLevel.smooth.rawValue)
+            set(PeakFields.profileBoostHeat(slot), Boost.standard.fahrenheit)
+            set(PeakFields.profileBoostTime(slot), Boost.standard.seconds)
         }
+        // A theme that moves from orange over pink to blue and back.
+        let theme = (0..<32).map { entry in
+            let amount = Double(entry < 16 ? entry : 32 - entry) / 16
+            return Data([UInt8(255 - 195 * amount), UInt8(120 - 40 * amount), UInt8(40 + 215 * amount), 0])
+        }
+        set(PeakFields.profileLight(3), Data([255, 20, 1, 1, 0, 0, 0xcc, 0]))
+        set(PeakFields.colorList(4), theme.reduce(Data(), +))
+        set(PeakFields.offsetList(4), (0..<20).reduce(Data()) { $0 + Data(littleEndian: UInt32($1 * 4096)) })
         return values
     }
 

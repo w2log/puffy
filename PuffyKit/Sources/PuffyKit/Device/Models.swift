@@ -102,21 +102,40 @@ public struct HeatProfile: Equatable, Sendable, Identifiable {
     public var name: String
     public var celsius: Float
     public var seconds: Float
-    /// Nil for moving patterns we can't show. Saving leaves those alone.
+    /// Nil for anything zones can't represent. Saving leaves that alone.
     public var light: ProfileLight?
+    /// Set instead of `light` for themes.
+    public let pattern: LightPattern?
+    /// Replaces `light` and `pattern` when saving.
+    public var theme: LightTheme?
     public let canEditLight: Bool
+    /// Nil when the firmware doesn't have it.
+    public var vapor: VaporLevel?
+    public var boost: Boost?
+    /// `light` or `pattern` as read. Doesn't follow edits.
+    let storedLight: StoredLight?
 
-    public var color: LightColor? { light?.main }
+    public var color: LightColor? { light?.main ?? shownPattern?.main }
+
+    /// The theme being edited, or the one on the device.
+    public var shownPattern: LightPattern? { theme?.pattern ?? (light == nil ? pattern : nil) }
 
     public var id: Int { slot }
 
-    public init(slot: Int, name: String, celsius: Float, seconds: Float, light: ProfileLight?, canEditLight: Bool) {
+    public init(
+        slot: Int, name: String, celsius: Float, seconds: Float,
+        vapor: VaporLevel? = nil, boost: Boost? = nil, storedLight: StoredLight?, layout: LightLayout
+    ) {
         self.slot = slot
         self.name = name
         self.celsius = celsius
         self.seconds = seconds
-        self.light = light
-        self.canEditLight = canEditLight
+        self.vapor = vapor
+        self.boost = boost
+        self.storedLight = storedLight
+        light = storedLight?.light(layout: layout)
+        pattern = storedLight?.pattern(layout: layout)
+        canEditLight = storedLight?.format != nil
     }
 }
 

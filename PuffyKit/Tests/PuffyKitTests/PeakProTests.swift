@@ -266,6 +266,72 @@ final class PeakProTests: XCTestCase {
         await assertThrows(.nameTooLong) { try await peak.save(profile) }
     }
 
+    func testVaporAndBoost() async throws {
+        let (peak, device) = try await connected()
+        var profile = await peak.snapshot.profiles[0]
+        XCTAssertEqual(profile.vapor, .smooth)
+        XCTAssertEqual(profile.boost, .standard)
+        profile.vapor = .intense
+        profile.boost = Boost(fahrenheit: 18, seconds: 20)
+        try await peak.save(profile)
+        let vapor = await device.value(PeakFields.profileVapor(0))
+        let heat = await device.value(PeakFields.profileBoostHeat(0))
+        let time = await device.value(PeakFields.profileBoostTime(0))
+        XCTAssertEqual(vapor, 1)
+        XCTAssertEqual(heat, 18, "stored in °F")
+        XCTAssertEqual(time, 20)
+        let other = await device.value(PeakFields.profileBoostHeat(1))
+        XCTAssertEqual(other, 10)
+
+        profile.celsius = Temperature.celsius(fahrenheit: 580)
+        await assertThrows(.boostOutOfRange) { try await peak.save(profile) }
+        profile.boost = Boost(fahrenheit: 10, seconds: 20)
+        try await peak.save(profile)
+    }
+
+    func testHighBoostFromElsewhereDoesNotBlockRenaming() async throws {
+        let device = SimulatedPeak()
+        await device.set(PeakFields.profileBoostHeat(3), 36)
+        await device.set(PeakFields.profileTemperature(3), Temperature.celsius(fahrenheit: 580))
+        let peak = PeakPro(link: device)
+        try await peak.connect()
+        var profile = await peak.snapshot.profiles[3]
+        profile.name = "Renamed"
+        try await peak.save(profile)
+    }
+
+    func testOlderFirmwareWithoutVaporAndBoost() async throws {
+        let device = SimulatedPeak()
+        // Too short to be a number.
+        for field in [PeakFields.profileVapor(0), PeakFields.profileBoostHeat(0), PeakFields.profileBoostTime(0)] {
+            await device.set(Field<Data>.bytes(field.path), Data([0]))
+        }
+        let peak = PeakPro(link: device)
+        try await peak.connect()
+        let profile = await peak.snapshot.profiles[0]
+        XCTAssertNil(profile.vapor)
+        XCTAssertNil(profile.boost)
+        let saved = SavedProfile(name: "New", celsius: 260, seconds: 45, light: nil)
+        try await peak.replace(slot: 0, with: saved)
+        let after = await peak.snapshot.profiles[0]
+        XCTAssertEqual(after.name, "New")
+        XCTAssertNil(after.boost)
+    }
+
+    func testReplaceRejectsUnsafeProfiles() async throws {
+        let (peak, device) = try await connected()
+        let hot = SavedProfile(name: "Hot", celsius: 330, seconds: 45, light: nil)
+        await assertThrows(.temperatureOutOfRange) { try await peak.replace(slot: 0, with: hot) }
+        let long = SavedProfile(name: "Long", celsius: 260, seconds: 300, light: nil)
+        await assertThrows(.timeOutOfRange) { try await peak.replace(slot: 0, with: long) }
+        let writes = await device.writeCount
+        XCTAssertEqual(writes, 0)
+        try await peak.start(slot: 0)
+        let fine = SavedProfile(name: "Fine", celsius: 260, seconds: 45, light: nil)
+        await assertThrows(.stillHeating) { try await peak.replace(slot: 0, with: fine) }
+        try await peak.stop()
+    }
+
     func testSavingWritesOnlyWhatChanged() async throws {
         let (peak, device) = try await connected()
         var profile = await peak.snapshot.profiles[0]

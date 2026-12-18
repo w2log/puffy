@@ -110,11 +110,11 @@ actor LoraxClient {
     /// Has to fit into one Bluetooth packet. Longer messages get no reply.
     private static let readPart = 96
     private static let writePart = 80
-    private static let longest = 1024
+    static let longest = 1024
 
-    func readAllIfAvailable(_ field: Field<Data>) async throws -> Data? {
+    func readAllIfAvailable(_ field: Field<Data>, longest: Int = LoraxClient.longest) async throws -> Data? {
         var value = Data()
-        while value.count < Self.longest {
+        while value.count < longest {
             let payload = Lorax.readPayload(
                 path: field.path, offset: UInt16(value.count), maxLength: UInt16(Self.readPart)
             )

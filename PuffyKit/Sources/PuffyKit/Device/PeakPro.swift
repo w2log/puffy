@@ -281,8 +281,58 @@ public actor PeakPro {
         try await requireNotHeating()
         try await restoreProfile()
 
-        // Profiles are in flash, so only write what changed.
         let stored = try await readProfile(slot)
+        // A boost set elsewhere may be higher, and shouldn't block changing the name.
+        if profile.boost != stored.boost || profile.celsius != stored.celsius {
+            try Limits.check(profile.boost, celsius: profile.celsius)
+        }
+        try await write(profile, over: stored)
+        var written: StoredLight?
+        if let theme = profile.theme {
+            written = try await writeLight(theme, slot: slot)
+        } else if let light = profile.light, light != stored.light {
+            try await writeLight(light, slot: slot)
+        }
+        let saved = try await reload(slot)
+        let isLightSaved = written.map { hasLight(saved, $0) }
+            ?? profile.light.map { $0.looksLike(saved.light) } ?? true
+        guard matches(saved, profile), isLightSaved else {
+            throw PeakError.notSaved
+        }
+    }
+
+    /// The slot's profile as it is on the device now, to keep on the phone.
+    public func savedProfile(slot: Int) async throws -> SavedProfile {
+        guard Limits.slots.contains(slot) else { throw PeakError.invalidSlot }
+        try await requireNotHeating()
+        // A curve may have left its values in there.
+        try await restoreProfile()
+        return SavedProfile(try await readProfile(slot))
+    }
+
+    /// Overwrites everything in the slot, lights included.
+    public func replace(slot: Int, with saved: SavedProfile) async throws {
+        guard Limits.slots.contains(slot) else { throw PeakError.invalidSlot }
+        try saved.check()
+        try await requireNotHeating()
+        try await restoreProfile()
+        let stored = try await readProfile(slot)
+        var profile = saved.profile(layout: lightLayout)
+        // Not every firmware has these.
+        if stored.vapor == nil || profile.vapor == nil { profile.vapor = stored.vapor }
+        if stored.boost == nil || profile.boost == nil { profile.boost = stored.boost }
+        try Limits.check(profile.boost, celsius: profile.celsius)
+
+        // First, because it's the only part the device may refuse.
+        if let light = saved.light { try await writeLight(light, slot: slot) }
+        try await write(profile, over: stored, slot: slot)
+        let now = try await reload(slot)
+        guard matches(now, profile), saved.light.map({ hasLight(now, $0) }) ?? true else { throw PeakError.notSaved }
+    }
+
+    /// Profiles are in flash, so this only writes what changed.
+    private func write(_ profile: HeatProfile, over stored: HeatProfile, slot: Int? = nil) async throws {
+        let slot = slot ?? profile.slot
         if stored.celsius != profile.celsius {
             try await client.write(PeakFields.profileTemperature(slot), profile.celsius)
         }
@@ -290,28 +340,58 @@ public actor PeakPro {
             try await client.write(PeakFields.profileTime(slot), profile.seconds)
         }
         if stored.name != profile.name { try await client.write(PeakFields.profileName(slot), profile.name) }
-        if let light = profile.light, light != stored.light { try await writeLight(light, slot: slot) }
+        if let vapor = profile.vapor, vapor != stored.vapor {
+            try await client.write(PeakFields.profileVapor(slot), vapor.rawValue)
+        }
+        if let boost = profile.boost, boost != stored.boost {
+            try await client.write(PeakFields.profileBoostHeat(slot), boost.fahrenheit)
+            try await client.write(PeakFields.profileBoostTime(slot), boost.seconds)
+        }
+    }
 
+    private func reload(_ slot: Int) async throws -> HeatProfile {
+        // The device keeps a copy of the selected profile and only refreshes it when selected.
+        if try await client.readIfAvailable(PeakFields.selectedProfile) == Int8(slot) {
+            try await client.write(PeakFields.selectedProfile, Int8(slot))
+        }
         let saved = try await readProfile(slot)
         update { state in
             if let index = state.profiles.firstIndex(where: { $0.slot == slot }) { state.profiles[index] = saved }
         }
-        guard abs(saved.celsius - profile.celsius) < Limits.tolerance,
-              abs(saved.seconds - profile.seconds) < Limits.tolerance,
-              saved.name == profile.name,
-              profile.light.map({ $0.looksLike(saved.light) }) ?? true
-        else { throw PeakError.notSaved }
+        return saved
+    }
+
+    private func matches(_ saved: HeatProfile, _ wanted: HeatProfile) -> Bool {
+        func isClose(_ a: Float?, _ b: Float?) -> Bool {
+            guard let b else { return true }
+            return a.map { abs($0 - b) < Limits.tolerance } ?? false
+        }
+        return isClose(saved.celsius, wanted.celsius) && isClose(saved.seconds, wanted.seconds)
+            && saved.name == wanted.name
+            && (wanted.vapor == nil || saved.vapor == wanted.vapor)
+            && isClose(saved.boost?.fahrenheit, wanted.boost?.fahrenheit)
+            && isClose(saved.boost?.seconds, wanted.boost?.seconds)
     }
 
     func readProfile(_ slot: Int) async throws -> HeatProfile {
-        let (light, canEditLight) = try await readLight(slot)
+        let light = try await readLight(slot)
+        let heat = try await client.readIfAvailable(PeakFields.profileBoostHeat(slot))
+        let time = try await client.readIfAvailable(PeakFields.profileBoostTime(slot))
+        var boost: Boost?
+        if let heat, let time {
+            // Out of range means this firmware uses the fields for something else.
+            let value = Boost(fahrenheit: heat, seconds: time)
+            boost = value.isValid ? value : nil
+        }
         return HeatProfile(
             slot: slot,
             name: try await client.readIfAvailable(PeakFields.profileName(slot)) ?? "",
             celsius: try await client.read(PeakFields.profileTemperature(slot)),
             seconds: try await client.read(PeakFields.profileTime(slot)),
-            light: light,
-            canEditLight: canEditLight
+            vapor: try await client.readIfAvailable(PeakFields.profileVapor(slot)).flatMap(VaporLevel.init(stored:)),
+            boost: boost,
+            storedLight: light,
+            layout: lightLayout
         )
     }
 

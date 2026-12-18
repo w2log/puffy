@@ -87,3 +87,95 @@ public struct ProfileLight: Equatable, Sendable {
         LightColor(red: color.red, green: color.green, blue: color.blue)
     }
 }
+
+/// A light whose colors blend or move along the LEDs. `LightTheme` is for editing one.
+public struct LightPattern: Equatable, Sendable {
+    /// How far the loop moves on with each turn of the effect. With 0 steps it moves by itself,
+    /// or not at all if there are turns.
+    struct Lock: Equatable, Sendable {
+        let steps: UInt8
+        let turns: UInt8
+    }
+
+    /// The LEDs walk through these in a loop.
+    public let colors: [LightColor]
+    /// Where each LED starts, in entries of `colors`.
+    let offsets: [Double]
+    /// As stored. 0 when it doesn't move.
+    let speed: UInt8
+    let effect: LightColor.Animation
+    let lock: Lock
+
+    init?(
+        colors: [LightColor], offsets: [Double], speed: UInt8,
+        effect: LightColor.Animation = .steady, lock: Lock = Lock(steps: 0, turns: 0)
+    ) {
+        guard !colors.isEmpty, offsets.count >= LightLayout.ledCount else { return nil }
+        self.colors = colors
+        self.offsets = offsets
+        self.speed = speed
+        self.effect = effect
+        self.lock = lock
+    }
+
+    /// First color that isn't black.
+    public var main: LightColor {
+        let black = LightColor(red: 0, green: 0, blue: 0)
+        return colors.first { $0 != black } ?? black
+    }
+
+    /// Each zone gets the color of its first LED. The tempo is worked out from how Puffco's app
+    /// sets the speed, and the effects are only roughly what the device does.
+    public func light(layout: LightLayout, seconds: Double) -> ProfileLight {
+        var light = ProfileLight(layout: layout, color: LightColor(red: 0, green: 0, blue: 0))
+        let turns = seconds * Double(speed) / 32
+        let shift = lock.steps > 0 && lock.turns > 0
+            ? turns * Double(colors.count) * Double(lock.steps) / Double(lock.turns)
+            : seconds * Double(speed) / 4
+        for (index, zone) in layout.zones.enumerated() {
+            let place: Double
+            switch effect {
+            case .circling, .circlingSlowly: place = Double(index) / Double(layout.zones.count)
+            case .breathing, .rising: place = 0
+            case .steady, .unchanged:
+                light[zone] = color(at: offsets[layout.leds(in: zone)[0]] + shift)
+                continue
+            }
+            let brightness = 0.55 + 0.45 * cos((turns - place) * 2 * .pi)
+            light[zone] = LightColor(red: 0, green: 0, blue: 0)
+                .mixed(with: color(at: offsets[layout.leds(in: zone)[0]] + shift), amount: brightness)
+        }
+        return light
+    }
+
+    func color(at position: Double) -> LightColor {
+        let count = Double(colors.count)
+        let wrapped = position - (position / count).rounded(.down) * count
+        let index = Int(wrapped) % colors.count
+        return colors[index].mixed(
+            with: colors[(index + 1) % colors.count], amount: wrapped - wrapped.rounded(.down)
+        )
+    }
+
+    /// The same look with another number of colors.
+    func resampled(to count: Int) -> LightPattern {
+        guard colors.count != count else { return self }
+        let scale = Double(count) / Double(colors.count)
+        return LightPattern(
+            colors: (0..<count).map { color(at: Double($0) / scale) },
+            offsets: offsets.map { $0 * scale },
+            // Locked to the effect, the length doesn't matter.
+            speed: lock.steps > 0 ? speed : UInt8(min(255, (Double(speed) * scale).rounded())),
+            effect: effect, lock: lock
+        )!
+    }
+
+    func with(colors: [LightColor], speed: UInt8) -> LightPattern {
+        // It didn't move before, so let the colors go.
+        let isStarting = self.speed == 0 && speed > 0
+        return LightPattern(
+            colors: colors, offsets: offsets, speed: speed, effect: effect,
+            lock: isStarting ? Lock(steps: 0, turns: 0) : lock
+        )!
+    }
+}

@@ -56,6 +56,10 @@ enum PeakFields {
     static func profileTemperature(_ slot: Int) -> Field<Float> { .float("/u/app/hc/\(slot)/temp") }
     static func profileTime(_ slot: Int) -> Field<Float> { .float("/u/app/hc/\(slot)/time") }
     static func profileLight(_ slot: Int) -> Field<Data> { .bytes("/u/app/hc/\(slot)/colr") }
+    static func profileVapor(_ slot: Int) -> Field<Float> { .float("/u/app/hc/\(slot)/intn") }
+    /// °F, unlike the profile's temperature.
+    static func profileBoostHeat(_ slot: Int) -> Field<Float> { .float("/u/app/hc/\(slot)/btmp") }
+    static func profileBoostTime(_ slot: Int) -> Field<Float> { .float("/u/app/hc/\(slot)/btim") }
     /// Preheat and session lights, on firmware that has them.
     static func profileStageLights(_ slot: Int) -> [Field<Data>] {
         [.bytes("/u/app/hc/\(slot)/phcl"), .bytes("/u/app/hc/\(slot)/accl")]

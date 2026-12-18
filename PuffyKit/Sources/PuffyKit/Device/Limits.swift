@@ -28,6 +28,14 @@ public enum Limits {
     static func allows(seconds value: Float) -> Bool {
         value >= seconds.lowerBound - tolerance && value <= seconds.upperBound + tolerance
     }
+
+    /// A boosted session has to stay within the limits too.
+    static func check(_ boost: Boost?, celsius value: Float) throws {
+        guard let boost else { return }
+        guard boost.isValid, value + boost.celsius <= celsius.upperBound + tolerance else {
+            throw PeakError.boostOutOfRange
+        }
+    }
 }
 
 public enum PeakError: Error, Equatable {
@@ -51,6 +59,7 @@ public enum PeakError: Error, Equatable {
     case lightsNotSupported
     case invalidChargeLimit
     case boostLimit
+    case boostOutOfRange
     case notDuringCurve
     case notDuringCleaning
     case invalidCurve

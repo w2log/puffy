@@ -86,17 +86,11 @@ extension ProfileLight {
     }
 
     init?(layout: LightLayout, pointer: Data, colorList: Data, offsetList: Data) {
-        let bytes = [UInt8](colorList)
-        let offsets = [UInt8](offsetList)
         guard pointer.count == 8 else { return nil }
         self.init(
             layout: layout,
-            colors: stride(from: 0, to: bytes.count - 3, by: 4).map {
-                LightColor(red: bytes[$0], green: bytes[$0 + 1], blue: bytes[$0 + 2])
-            },
-            offsets: stride(from: 0, to: offsets.count - 3, by: 4).map { start in
-                (0..<4).reduce(0) { $0 | UInt32(offsets[start + $1]) << UInt32(8 * $1) }
-            },
+            colors: LightColor.list(colorList),
+            offsets: LightPattern.offsets(offsetList),
             animation: LightColor.Animation(rawValue: [UInt8](pointer)[2]) ?? .unchanged
         )
     }
@@ -105,18 +99,9 @@ extension ProfileLight {
 
     var lamp: Data {
         let colors = Data(entryColors.flatMap { [$0.red, $0.green, $0.blue] })
-        // Canonical CBOR key order, like Puffco's app.
-        let param: [(String, CBOR)] = [
-            ("anim", .integer(UInt64(tableAnimation))),
-            ("color", .bytes(colors)),
-            ("plNum", .integer(0)),
-            ("speed", .integer(UInt64(Self.speed))),
-            ("bright", .integer(255)),
-            ("offset", .array(offsets.map { .integer(UInt64($0)) })),
-            ("plDenom", .integer(1)),
-            ("colorLen", .integer(UInt64(Self.entries))),
-        ]
-        return CBOR.map([("lamp", .map([("name", .text("pikaled2")), ("param", .map(param))]))]).encoded
+        return CBOR.lamp(
+            animation: tableAnimation, colors: colors, steps: 0, turns: 1, speed: Self.speed, offsets: offsets
+        )
     }
 
     /// Nil for anything zones can't represent.
@@ -144,6 +129,100 @@ extension ProfileLight {
     }
 }
 
+extension LightColor {
+    static func list(_ stored: Data) -> [LightColor] {
+        let bytes = [UInt8](stored)
+        return stride(from: 0, to: bytes.count - 3, by: 4).map {
+            LightColor(red: bytes[$0], green: bytes[$0 + 1], blue: bytes[$0 + 2])
+        }
+    }
+}
+
+extension LightPattern {
+    static func offsets(_ stored: Data) -> [UInt32] {
+        let bytes = [UInt8](stored)
+        return stride(from: 0, to: bytes.count - 3, by: 4).map { start in
+            (0..<4).reduce(0) { $0 | UInt32(bytes[start + $1]) << UInt32(8 * $1) }
+        }
+    }
+
+    /// Nil for the firmware's own lists, which can't be read.
+    static func lists(inPointer stored: Data) -> (colors: UInt8, offsets: UInt8)? {
+        let bytes = [UInt8](stored)
+        guard bytes.count == 8, bytes[3] == 1 else { return nil }
+        let colors = bytes[6] & 0x0f
+        let offsets = bytes[6] >> 4
+        return colors >= 8 && offsets >= 8 ? (colors - 8, offsets - 8) : nil
+    }
+
+    init?(pointer: Data, colorList: Data, offsetList: Data) {
+        let bytes = [UInt8](pointer)
+        guard bytes.count == 8 else { return nil }
+        let colors = LightColor.list(colorList)
+        // Themes store 0 and use the whole list.
+        let count = bytes[7] == 0 ? colors.count : Int(bytes[7])
+        self.init(
+            colors: Array(colors.prefix(count)), offsets: Self.offsets(offsetList),
+            speed: bytes[1], animation: bytes[2], steps: bytes[4], turns: bytes[5]
+        )
+    }
+
+    init?(lamp: Data) {
+        guard let lamp = CBOR(lamp)?["lamp"], case .text("pikaled2")? = lamp["name"], let param = lamp["param"],
+              case .bytes(let bytes)? = param["color"], case .array(let offsets)? = param["offset"]
+        else { return nil }
+        func byte(_ key: String) -> UInt8? { param[key]?.integer.flatMap { UInt8(exactly: $0) } }
+        guard let speed = byte("speed"), let steps = byte("plNum"), let turns = byte("plDenom") else { return nil }
+        let raw = [UInt8](bytes)
+        let colors = stride(from: 0, to: raw.count - 2, by: 3).map {
+            LightColor(red: raw[$0], green: raw[$0 + 1], blue: raw[$0 + 2])
+        }
+        self.init(
+            colors: Array(colors.prefix(byte("colorLen").map(Int.init) ?? colors.count)),
+            offsets: offsets.compactMap { $0.integer.flatMap { UInt32(exactly: $0) } },
+            speed: speed, animation: byte("anim") ?? 1, steps: steps, turns: turns
+        )
+    }
+
+    private init?(
+        colors: [LightColor], offsets: [UInt32], speed: UInt8, animation: UInt8, steps: UInt8, turns: UInt8
+    ) {
+        let isStill = steps == 0 && turns != 0
+        self.init(
+            colors: colors, offsets: offsets.map { Double($0) / 4096 }, speed: isStill ? 0 : speed,
+            effect: LightColor.Animation(rawValue: animation) ?? .unchanged,
+            lock: Lock(steps: steps, turns: turns)
+        )
+    }
+
+    /// In whichever format the profile already uses.
+    func stored(as format: LightFormat) -> StoredLight {
+        let count = 32
+        let pattern = colors.count > count ? resampled(to: count) : self
+        let colors = pattern.colors
+        let black = LightColor(red: 0, green: 0, blue: 0)
+        let padded = colors + Array(repeating: black, count: count - colors.count)
+        let offsets = pattern.offsets.prefix(LightLayout.ledCount).map { UInt32(($0 * 4096).rounded()) }
+        let animation = effect.rawValue
+        // What Puffco uses for lights that don't move.
+        let speed = pattern.speed == 0 ? 64 : pattern.speed
+        let turns = pattern.speed == 0 && lock.steps == 0 ? max(1, lock.turns) : lock.turns
+        switch format {
+        case .short:
+            return StoredLight(
+                value: Data([255, speed, animation, 1, lock.steps, turns, 0x88, UInt8(colors.count)]),
+                colors: Data(padded.flatMap { [$0.red, $0.green, $0.blue, 0] }),
+                offsets: offsets.reduce(into: Data()) { $0 += Data(littleEndian: $1) }
+            )
+        case .lamp:
+            return StoredLight(value: CBOR.lamp(
+                animation: animation, colors: Data(padded.flatMap { [$0.red, $0.green, $0.blue] }),
+                steps: lock.steps, turns: turns, speed: speed, offsets: offsets, length: colors.count
+            ))
+        }
+    }
+}
+
 /// Just enough CBOR for lights.
 indirect enum CBOR {
     case integer(UInt64)
@@ -165,6 +244,24 @@ indirect enum CBOR {
     }
 
     // MARK: Encoding
+
+    /// Canonical key order, like Puffco's app.
+    static func lamp(
+        animation: UInt8, colors: Data, steps: UInt8, turns: UInt8, speed: UInt8, offsets: [UInt32],
+        length: Int = 32
+    ) -> Data {
+        let param: [(String, CBOR)] = [
+            ("anim", .integer(UInt64(animation))),
+            ("color", .bytes(colors)),
+            ("plNum", .integer(UInt64(steps))),
+            ("speed", .integer(UInt64(speed))),
+            ("bright", .integer(255)),
+            ("offset", .array(offsets.map { .integer(UInt64($0)) })),
+            ("plDenom", .integer(UInt64(turns))),
+            ("colorLen", .integer(UInt64(length))),
+        ]
+        return CBOR.map([("lamp", .map([("name", .text("pikaled2")), ("param", .map(param))]))]).encoded
+    }
 
     var encoded: Data {
         switch self {

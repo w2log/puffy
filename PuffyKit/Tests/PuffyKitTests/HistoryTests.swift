@@ -151,7 +151,7 @@ final class HistoryTests: XCTestCase {
         snapshot.celsius = 250
         snapshot.selectedSlot = 2
         snapshot.profiles = [
-            HeatProfile(slot: 2, name: "High", celsius: 271, seconds: 40, light: nil, canEditLight: false),
+            HeatProfile(slot: 2, name: "High", celsius: 271, seconds: 40, storedLight: nil, layout: .original),
         ]
         return snapshot
     }
