@@ -1,0 +1,136 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "dev.puffy.peak",
+  "Name": "Puffy",
+  "Version": "@PUFFY_PLUGIN_VERSION@",
+  "Author": "Puffy",
+  "Description": "Start, stop and boost sessions on a Puffco Peak Pro. Needs Puffy Companion running on this PC.",
+  "Icon": "imgs/plugin",
+  "Category": "Puffy",
+  "CategoryIcon": "imgs/category",
+  "CodePathWin": "puffy-plugin.exe",
+  "SDKVersion": 2,
+  "Software": { "MinimumVersion": "6.5" },
+  "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
+  "Actions": [
+    {
+      "UUID": "dev.puffy.peak.session",
+      "Name": "Start / Stop",
+      "Icon": "imgs/session",
+      "Tooltip": "Hold to start the profile. Press to stop while heating.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/key-session", "ShowTitle": false }],
+      "PropertyInspectorPath": "inspector.html",
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "dev.puffy.peak.profile",
+      "Name": "Profile",
+      "Icon": "imgs/profile",
+      "Tooltip": "Selects one of the Peak's four profiles.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/key-profile", "ShowTitle": false }],
+      "PropertyInspectorPath": "inspector.html",
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "dev.puffy.peak.heat",
+      "Name": "+10 °F",
+      "Icon": "imgs/heat",
+      "Tooltip": "Adds 10 °F while heating.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/key-heat", "ShowTitle": false }],
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "dev.puffy.peak.time",
+      "Name": "+10 s",
+      "Icon": "imgs/time",
+      "Tooltip": "Adds 10 seconds to a running session.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/key-time", "ShowTitle": false }],
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "dev.puffy.peak.clean",
+      "Name": "Clean",
+      "Icon": "imgs/clean",
+      "Tooltip": "Hold to warm the empty chamber for 30 seconds. Press while cleaning to stop.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/key-clean", "ShowTitle": false }],
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "dev.puffy.peak.battery",
+      "Name": "Battery",
+      "Icon": "imgs/battery",
+      "Tooltip": "Shows the battery level and charging. Press to open Puffy Companion.",
+      "Controllers": ["Keypad"],
+      "States": [{ "Image": "imgs/key-battery", "ShowTitle": false }],
+      "SupportedInMultiActions": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "dev.puffy.peak.dial.session",
+      "Name": "Session Dial",
+      "Icon": "imgs/session",
+      "Tooltip": "Turn to choose a profile. Hold to start. Push or tap to stop.",
+      "Controllers": ["Encoder"],
+      "States": [{ "Image": "imgs/key-session" }],
+      "Encoder": {
+        "layout": "layouts/canvas.json",
+        "TriggerDescription": { "Rotate": "Choose profile", "Push": "Hold to start, push to stop", "Touch": "Stop" }
+      },
+      "PropertyInspectorPath": "inspector.html",
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.puffy.peak.dial.boost",
+      "Name": "Boost Dial",
+      "Icon": "imgs/heat",
+      "Tooltip": "While heating: push for +10 °F, turn right for +10 s.",
+      "Controllers": ["Encoder"],
+      "States": [{ "Image": "imgs/key-heat" }],
+      "Encoder": {
+        "layout": "layouts/canvas.json",
+        "TriggerDescription": { "Rotate": "+10 s", "Push": "+10 °F", "Touch": "Stop" }
+      },
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.puffy.peak.dial.status",
+      "Name": "Status Dial",
+      "Icon": "imgs/status",
+      "Tooltip": "Shows the bowl temperature and battery. Push to open Puffy Companion.",
+      "Controllers": ["Encoder"],
+      "States": [{ "Image": "imgs/key-status" }],
+      "Encoder": {
+        "layout": "layouts/canvas.json",
+        "TriggerDescription": { "Push": "Open Puffy Companion", "Touch": "Open Puffy Companion" }
+      },
+      "SupportedInMultiActions": false
+    },
+    {
+      "UUID": "dev.puffy.peak.dial.clean",
+      "Name": "Clean Dial",
+      "Icon": "imgs/clean",
+      "Tooltip": "Turn to choose 300, 325 or 350 °F. Hold for 2 seconds to clean the empty chamber. Push to stop.",
+      "Controllers": ["Encoder"],
+      "States": [{ "Image": "imgs/key-clean" }],
+      "Encoder": {
+        "layout": "layouts/canvas.json",
+        "TriggerDescription": {
+          "Rotate": "Choose the temperature",
+          "Push": "Hold to clean, push to stop",
+          "Touch": "Stop cleaning"
+        }
+      },
+      "SupportedInMultiActions": false
+    }
+  ]
+}

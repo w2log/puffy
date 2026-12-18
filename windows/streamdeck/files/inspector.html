@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { background: #2d2d2d; color: #d8d8d8; font: 13px "Segoe UI", sans-serif; margin: 0; padding: 10px 14px; }
+  label { display: block; margin: 8px 0 4px; color: #9a9a9a; font-size: 12px; }
+  select { width: 100%; background: #3d3d3d; color: #e6e6e6; border: 0; border-radius: 3px; padding: 6px; }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: #d8d8d8; font-size: 13px; }
+  .check label { margin: 0; color: inherit; font-size: inherit; }
+  p { color: #8a8a8a; font-size: 11px; line-height: 1.45; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="slotRow">
+    <label for="slot">Profile</label>
+    <select id="slot"></select>
+  </div>
+  <div id="cleanRow" hidden>
+    <label for="fahrenheit">Temperature</label>
+    <select id="fahrenheit">
+      <option value="300">300 °F</option>
+      <option value="325">325 °F</option>
+      <option value="350">350 °F</option>
+    </select>
+  </div>
+  <div class="check" id="holdRow" hidden>
+    <input type="checkbox" id="hold">
+    <label for="hold">Hold to start</label>
+  </div>
+  <p id="note"></p>
+<script>
+let socket, context, action, settings = {}, names = [];
+
+const slot = document.getElementById("slot");
+const hold = document.getElementById("hold");
+const note = document.getElementById("note");
+const isSession = () => action === "dev.puffy.peak.session";
+const isDial = () => action === "dev.puffy.peak.dial.session";
+const isCleanDial = () => action === "dev.puffy.peak.dial.clean";
+const isClean = () => action === "dev.puffy.peak.clean" || isCleanDial();
+const isBattery = () => action === "dev.puffy.peak.battery";
+const fahrenheit = document.getElementById("fahrenheit");
+
+function fill() {
+  slot.innerHTML = "";
+  if (isSession()) slot.add(new Option("Selected on the Peak", "-1"));
+  for (let i = 0; i < 4; i++) {
+    const name = names.find(p => p.slot === i)?.name;
+    slot.add(new Option(name ? `${i + 1}. ${name}` : `Profile ${i + 1}`, String(i)));
+  }
+  const fallback = isSession() ? -1 : 0;
+  slot.value = String(settings.slot ?? fallback);
+  hold.checked = settings.hold ?? true;
+  document.getElementById("holdRow").hidden = !isSession() && !isDial();
+  document.getElementById("slotRow").hidden = isDial() || isClean() || isBattery();
+  document.getElementById("cleanRow").hidden = !isClean();
+  fahrenheit.value = String(settings.fahrenheit ?? 325);
+  note.textContent = isBattery()
+    ? "Shows the Peak's battery, and how long until it's full while charging. Pressing it opens Puffy Companion."
+    : isCleanDial()
+    ? "Turn to choose the temperature. Hold the dial down for 2 seconds to warm the empty chamber for 30 seconds. Only when it's empty and dry: never with alcohol or another cleaner inside. Push or tap while cleaning to stop."
+    : isClean()
+    ? "Hold for 2 seconds to warm the empty chamber for 30 seconds, then wipe it out with a dry cotton swab. Only when it's empty and dry: never with alcohol or another cleaner inside. A press while cleaning stops."
+    : isDial()
+    ? "Turning picks a profile and never heats. Push or tap the screen while heating to stop right away."
+    : isSession()
+    ? "A press while heating always stops, right away. Starting needs a hold, so a bump can't heat the Peak."
+    : "Pressing it selects this profile on the Peak.";
+}
+
+function save() {
+  if (isBattery()) return;
+  if (isClean()) settings.fahrenheit = Number(fahrenheit.value);
+  else if (!isDial()) settings.slot = Number(slot.value);
+  if (isSession() || isDial()) settings.hold = hold.checked;
+  socket.send(JSON.stringify({ event: "setSettings", context, payload: settings }));
+}
+
+slot.onchange = save;
+fahrenheit.onchange = save;
+hold.onchange = save;
+
+function connectElgatoStreamDeckSocket(port, uuid, registerEvent, info, actionInfo) {
+  context = uuid;
+  const parsed = JSON.parse(actionInfo);
+  action = parsed.action;
+  settings = parsed.payload.settings || {};
+  fill();
+  socket = new WebSocket("ws://127.0.0.1:" + port);
+  socket.onopen = () => {
+    socket.send(JSON.stringify({ event: registerEvent, uuid }));
+    socket.send(JSON.stringify({ event: "sendToPlugin", action, context, payload: { want: "profiles" } }));
+  };
+  socket.onmessage = message => {
+    const data = JSON.parse(message.data);
+    if (data.event === "sendToPropertyInspector" && data.payload.profiles) {
+      names = data.payload.profiles;
+      fill();
+    } else if (data.event === "didReceiveSettings") {
+      settings = data.payload.settings || {};
+      fill();
+    }
+  };
+}
+</script>
+</body>
+</html>

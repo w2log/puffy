@@ -1,0 +1,30 @@
+#include <winver.h>
+#include "version.h"
+
+1 ICON "@CMAKE_SOURCE_DIR@/app/puffy.ico"
+101 RCDATA "@COMPANION_EXE@"
+102 RCDATA "@PLUGIN_BUNDLE@"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION PUFFY_VERSION_COMMAS
+PRODUCTVERSION PUFFY_VERSION_COMMAS
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Puffy"
+      VALUE "FileDescription", "Puffy Companion Setup"
+      VALUE "FileVersion", PUFFY_VERSION_TEXT
+      VALUE "ProductName", "Puffy Companion"
+      VALUE "ProductVersion", PUFFY_VERSION_TEXT
+      VALUE "OriginalFilename", "PuffySetup.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
