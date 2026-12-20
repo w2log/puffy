@@ -75,16 +75,18 @@ Pick one:
 
 Puffy doesn't work with **AltStore PAL**, which only installs apps notarized by Apple.
 
-The source for AltStore and SideStore:
+The source for AltStore and SideStore. Type it as it is, with no `https://`:
 
 ```
-https://raw.githubusercontent.com/w2log/puffy/main/source.json
+altstore.tl8.org
 ```
+
+If you added the source before December 2026 with its old address, `https://raw.githubusercontent.com/w2log/puffy/main/source.json`, it still works and gets the same updates.
 
 ### AltStore Classic
 
 1. Install AltStore Classic with the official guide for [Windows](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) or [Mac](https://faq.altstore.io/altstore-classic/how-to-install-altstore-macos).
-2. In AltStore, open the sources list, tap **+** and paste the source address above.
+2. In AltStore, open the sources list, tap **+** and type the source address above.
 3. Open Puffy in the source and install it. If AltStore asks about app extensions, **keep them**. The Live Activity is one.
 
 Puffy then shows up under My Apps, where you also get its updates.
@@ -92,7 +94,7 @@ Puffy then shows up under My Apps, where you also get its updates.
 ### SideStore
 
 1. Set up SideStore with its [official guide](https://docs.sidestore.io/docs/installation/prerequisites). You need a computer once.
-2. In SideStore, open the sources list, tap **+** and paste the source address above.
+2. In SideStore, open the sources list, tap **+** and type the source address above.
 3. Turn on the VPN that SideStore uses, then install Puffy. If it asks about app extensions, **keep them**.
 
 > **Check this first (December 2026):** SideStore's guide uses a helper app called LocalDevVPN, which we couldn't find in the US App Store. If you can't get it, use AltStore Classic or the next option. Also avoid SideStore 0.6.4 and older, because signing in is broken there.

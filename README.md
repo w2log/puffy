@@ -67,7 +67,7 @@ If a future feature needs the internet, it will follow this same policy.
 | [`PuffyKit`](PuffyKit) | The Swift package that talks to the Peak Pro, shared by the Apple apps |
 | [`windows`](windows) | Puffy Companion and the Stream Deck plugin, in C++ |
 | [`docs`](docs) | The guides for each platform ([iPhone](docs/ios.md), [Windows and Stream Deck](docs/windows.md)), plus the icon and screenshots |
-| `source.json` | The AltStore source. It stays here, where AltStore looks for it |
+| `source.json` | The AltStore source. altstore.tl8.org redirects here, so it stays at this path |
 
 ## Credits
 
