@@ -28,7 +28,6 @@ std::wstring userSid() {
     return result;
 }
 
-/// Waits for an overlapped operation, or gives up when `cancel` is signaled.
 bool finish(HANDLE handle, OVERLAPPED& overlapped, HANDLE cancel, DWORD* transferred) {
     HANDLE events[2] = {overlapped.hEvent, cancel};
     const DWORD count = cancel ? 2 : 1;
@@ -68,7 +67,6 @@ bool Channel::readLine(std::string& line, HANDLE cancel) {
             buffer_.erase(0, end + 1);
             return true;
         }
-        // A line that never ends isn't from Puffy.
         if (buffer_.size() > 1 << 20) return false;
         char chunk[4096];
         OVERLAPPED overlapped{};

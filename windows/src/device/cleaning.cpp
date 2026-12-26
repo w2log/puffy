@@ -1,13 +1,10 @@
-// Cleaning: a 30 s run at 300–350 °F in the empty chamber. Port of the cleaning half of
-// PuffyKit's PeakPro+Curves.swift.
-
 #include "device/peak_pro.h"
 #include "protocol/peak_fields.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
-#include <sstream>
 
 namespace puffy {
 
@@ -16,20 +13,9 @@ using Connection = PeakSnapshot::Connection;
 
 namespace {
 
-/// In °C. How far the heater may be from the cleaning temperature before it counts as a miss.
+// °C between the heater target and the cleaning temperature before it counts as a miss.
 constexpr float allowedDrift = 3;
-/// About two seconds of readings while active.
 constexpr int allowedMisses = 6;
-
-std::string toHex(const Bytes& data) {
-    static constexpr char digits[] = "0123456789abcdef";
-    std::string out;
-    for (const auto byte : data) {
-        out += digits[byte >> 4];
-        out += digits[byte & 15];
-    }
-    return out;
-}
 
 std::optional<Bytes> fromHex(const std::string& text) {
     if (text.size() % 2 != 0) return std::nullopt;
@@ -49,7 +35,6 @@ std::optional<Bytes> fromHex(const std::string& text) {
     return out;
 }
 
-/// Serial numbers become file names, so keep only what's safe in one.
 std::string safeName(const std::string& serial) {
     std::string out;
     for (const char c : serial) out += std::isalnum(static_cast<unsigned char>(c)) || c == '-' ? c : '_';
@@ -62,8 +47,6 @@ void PeakPro::setBackupFolder(std::filesystem::path folder) {
     std::lock_guard lock(cleaningMutex_);
     backupFolder_ = std::move(folder);
 }
-
-// MARK: Backups
 
 std::optional<PeakPro::Backup> PeakPro::loadBackup() {
     const auto key = safeName(snapshot().info.serialNumber);
@@ -110,10 +93,10 @@ void PeakPro::saveBackup(const Backup& backup) {
     {
         std::ofstream file(temporary, std::ios::trunc);
         file << "slot=" << backup.slot << "\n";
-        file << "temperature=" << toHex(backup.temperature) << "\n";
-        file << "writtenTemperature=" << toHex(backup.writtenTemperature) << "\n";
-        file << "time=" << toHex(backup.time) << "\n";
-        file << "writtenTime=" << toHex(backup.writtenTime) << "\n";
+        file << "temperature=" << hex(backup.temperature) << "\n";
+        file << "writtenTemperature=" << hex(backup.writtenTemperature) << "\n";
+        file << "time=" << hex(backup.time) << "\n";
+        file << "writtenTime=" << hex(backup.writtenTime) << "\n";
         file << "selected=" << (backup.selectedSlot ? std::to_string(*backup.selectedSlot) : "") << "\n";
         file.flush();
         if (!file) throw PeakError(PeakError::Kind::backupFailed);
@@ -132,8 +115,6 @@ void PeakPro::removeBackup() {
     std::error_code ignored;
     std::filesystem::remove(backupFolder_ / (key + ".backup"), ignored);
 }
-
-// MARK: Starting
 
 void PeakPro::startCleaning(float fahrenheit) {
     if (snapshot().connection != Connection::connected) throw PeakError(PeakError::Kind::notConnected);
@@ -184,7 +165,6 @@ void PeakPro::startCleaning(float fahrenheit) {
         }
         update([&](PeakSnapshot& s) { s.cleaningCelsius = celsius; });
 
-        // The same checks as `begin`, but for the cleaning range.
         const float stored = client_.read(temperatureField);
         if (!limits::allowsCleaningFahrenheit(temperature::fahrenheit(stored))) {
             throw PeakError(PeakError::Kind::cleaningOutOfRange);
@@ -220,9 +200,6 @@ void PeakPro::startCleaning(float fahrenheit) {
     }
 }
 
-// MARK: While it runs
-
-/// Called from every poll.
 void PeakPro::watchCleaning(PeakState state, float heaterTarget, std::optional<float> elapsed) {
     std::optional<CleaningRun> run;
     {
@@ -230,7 +207,7 @@ void PeakPro::watchCleaning(PeakState state, float heaterTarget, std::optional<f
         run = cleaning_;
     }
     if (!run) {
-        // A profile left borrowed, by a crash or a lost connection: put it back once it's safe.
+        // Left borrowed by a crash or a lost connection. Put it back once it's safe.
         if (snapshot().hasBorrowedProfile && !isHeating(state) && !isStarting_ && Clock::now() - lastRestore_ > 30s) {
             try {
                 restoreProfile();
@@ -249,7 +226,6 @@ void PeakPro::watchCleaning(PeakState state, float heaterTarget, std::optional<f
             if (elapsed && state == PeakState::active) cleaning_->longestElapsed = std::max(cleaning_->longestElapsed, *elapsed);
         }
         if (run->stops != stopCount_ || state != PeakState::active) return;
-        // The device should have ended it by now.
         if (elapsed && *elapsed > limits::cleaningSeconds + 3) {
             try {
                 stop();
@@ -269,8 +245,7 @@ void PeakPro::watchCleaning(PeakState state, float heaterTarget, std::optional<f
             std::lock_guard lock(cleaningMutex_);
             if (cleaning_) cleaning_->checkedTarget = true;
         }
-        // The heater has to stay near the cleaning temperature. If it won't, stop rather than
-        // let it run hotter than asked.
+        // If the heater won't stay near the cleaning temperature, stop rather than let it run hotter.
         bool follows = std::abs(run->celsius - heaterTarget) <= allowedDrift;
         if (!follows) {
             const float offset = client_.readIfAvailable(fields::temperatureBoost).value_or(0);
@@ -287,7 +262,7 @@ void PeakPro::watchCleaning(PeakState state, float heaterTarget, std::optional<f
         return;
     }
 
-    // Not heating: wait for two quiet readings, or a little longer if it never started.
+    // Wait for two quiet readings, or a little longer if it never started.
     bool hasEnded = false;
     {
         std::lock_guard lock(cleaningMutex_);
@@ -319,8 +294,6 @@ void PeakPro::endCleaning() {
     }
 }
 
-// MARK: Restoring
-
 void PeakPro::restoreProfile() {
     std::lock_guard lock(restoreMutex_);
     if (readOnly_) return;
@@ -350,7 +323,7 @@ void PeakPro::restoreProfile() {
     });
 }
 
-/// Skips values that changed since, in Puffco's app say. The newer one wins.
+// Skips values changed since, e.g. in Puffco's app. The newer one wins.
 void PeakPro::restoreValue(const Bytes& original, const Bytes& written, const Field<float>& field) {
     const auto writtenValue = field.decode(written);
     if (!writtenValue || std::abs(client_.read(field) - *writtenValue) >= limits::tolerance) return;

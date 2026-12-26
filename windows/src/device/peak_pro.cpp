@@ -2,6 +2,9 @@
 
 #include "protocol/peak_fields.h"
 
+#include <windows.h>
+#include <bcrypt.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -37,6 +40,7 @@ const char* describe(PeakError::Kind kind) {
     case PeakError::Kind::notDuringCleaning: return "Cleaning has a fixed temperature.";
     case PeakError::Kind::backupFailed: return "Puffy couldn't save a backup of profile 4, so it didn't start cleaning.";
     case PeakError::Kind::cleaningOutOfRange: return "Cleaning has to be between 300 °F and 350 °F.";
+    case PeakError::Kind::invalidVapor: return "Vapor control has to be smooth, bold, intense or extreme.";
     }
     return "Peak Pro error.";
 }
@@ -78,9 +82,6 @@ PeakSnapshot PeakPro::snapshot() const {
     return snapshot_;
 }
 
-
-// MARK: Connection
-
 void PeakPro::connect() {
     if (snapshot().connection != Connection::disconnected) return;
     stopPolling();
@@ -93,7 +94,6 @@ void PeakPro::connect() {
         loadDetails();
         readSettings();
         readBattery();
-        // A profile still lent to a cleaning from last time goes back first.
         try {
             restoreProfile();
         } catch (const std::exception&) {
@@ -153,8 +153,6 @@ void PeakPro::readSettings() {
     update([&](PeakSnapshot& s) { s.settings = settings; });
 }
 
-// MARK: Heating
-
 void PeakPro::start(int slot) {
     if (!limits::isSlot(slot)) throw PeakError(PeakError::Kind::invalidSlot);
     if (snapshot().connection != Connection::connected) throw PeakError(PeakError::Kind::notConnected);
@@ -178,7 +176,7 @@ void PeakPro::checkReady() {
     if (client_.read(fields::temperature) >= limits::cutoffCelsius) throw PeakError(PeakError::Kind::tooHot);
 }
 
-/// Won't start if a stop arrived since `stops` was read.
+// Won't start if a stop arrived since `stops` was read.
 void PeakPro::begin(int slot, int stops) {
     const float celsius = client_.read(fields::profileTemperature(slot));
     if (!limits::allowsCelsius(celsius)) throw PeakError(PeakError::Kind::temperatureOutOfRange);
@@ -287,8 +285,6 @@ void PeakPro::addTime(float increment) {
     client_.write(fields::timeBoost, before + increment);
 }
 
-// MARK: Profiles
-
 void PeakPro::select(int slot) {
     if (!limits::isSlot(slot)) throw PeakError(PeakError::Kind::invalidSlot);
     requireNotHeating();
@@ -297,27 +293,54 @@ void PeakPro::select(int slot) {
 }
 
 void PeakPro::saveProfile(int slot, const std::string& name, float celsius, float seconds) {
+    saveProfile(slot, name, celsius, seconds, std::nullopt, std::nullopt);
+}
+
+void PeakPro::saveProfile(int slot, const std::string& name, float celsius, float seconds, std::optional<Boost> boost,
+                          std::optional<float> vapor) {
     if (!limits::isSlot(slot)) throw PeakError(PeakError::Kind::invalidSlot);
     if (!limits::allowsCelsius(celsius)) throw PeakError(PeakError::Kind::temperatureOutOfRange);
     if (!limits::allowsSeconds(seconds)) throw PeakError(PeakError::Kind::timeOutOfRange);
     if (name.size() > limits::profileNameBytes) throw PeakError(PeakError::Kind::nameTooLong);
+    if (boost && !boost->isValid()) throw PeakError(PeakError::Kind::boostOutOfRange);
+    if (vapor && !isVaporLevel(*vapor)) throw PeakError(PeakError::Kind::invalidVapor);
     if (readOnly_) throw PeakError(PeakError::Kind::readOnly);
     requireNotHeating();
+    if (snapshot().cleaningCelsius) throw PeakError(PeakError::Kind::notDuringCleaning);
+    restoreProfile();
 
     const auto stored = readProfile(slot);
-    // A boosted session has to stay within the limits too.
-    if (stored.celsius != celsius && stored.boost &&
-        celsius + stored.boost->celsius() > limits::maxCelsius + limits::tolerance) {
+    const auto wantedBoost = stored.boost && boost ? boost : stored.boost;
+    const auto wantedVapor = stored.vapor && vapor ? vapor : stored.vapor;
+    // A boosted session has to stay within the limits too. A boost set elsewhere may be higher,
+    // and shouldn't block changing the name.
+    if ((wantedBoost != stored.boost || celsius != stored.celsius) && wantedBoost &&
+        celsius + wantedBoost->celsius() > limits::maxCelsius + limits::tolerance) {
         throw PeakError(PeakError::Kind::boostOutOfRange);
     }
     if (stored.celsius != celsius) client_.write(fields::profileTemperature(slot), celsius);
     if (stored.seconds != seconds) client_.write(fields::profileTime(slot), seconds);
     if (stored.name != name) client_.write(fields::profileName(slot), name);
+    if (wantedVapor && wantedVapor != stored.vapor) client_.write(fields::profileVapor(slot), *wantedVapor);
+    if (wantedBoost && wantedBoost != stored.boost) {
+        client_.write(fields::profileBoostHeat(slot), wantedBoost->fahrenheit);
+        client_.write(fields::profileBoostTime(slot), wantedBoost->seconds);
+    }
 
     const auto saved = reload(slot);
-    if (!isClose(saved.celsius, celsius) || !isClose(saved.seconds, seconds) || saved.name != name) {
-        throw PeakError(PeakError::Kind::notSaved);
-    }
+    const bool matches =
+        isClose(saved.celsius, celsius) && isClose(saved.seconds, seconds) && saved.name == name &&
+        (!wantedVapor || (saved.vapor && isClose(*saved.vapor, *wantedVapor))) &&
+        (!wantedBoost || (saved.boost && isClose(saved.boost->fahrenheit, wantedBoost->fahrenheit) &&
+                          isClose(saved.boost->seconds, wantedBoost->seconds)));
+    if (!matches) throw PeakError(PeakError::Kind::notSaved);
+}
+
+SavedProfile PeakPro::savedProfile(int slot) {
+    if (!limits::isSlot(slot)) throw PeakError(PeakError::Kind::invalidSlot);
+    requireNotHeating();
+    restoreProfile();
+    return SavedProfile::copying(readProfile(slot));
 }
 
 HeatProfile PeakPro::reload(int slot) {
@@ -351,21 +374,21 @@ HeatProfile PeakPro::readProfile(int slot) {
         const Boost boost{*heat, *time};
         if (boost.isValid()) profile.boost = boost;
     }
+    if (const auto vapor = client_.readIfAvailable(fields::profileVapor(slot)); vapor && isVaporLevel(*vapor)) {
+        profile.vapor = *vapor;
+    }
     profile.name = client_.readIfAvailable(fields::profileName(slot)).value_or("");
     profile.celsius = client_.read(fields::profileTemperature(slot));
     profile.seconds = client_.read(fields::profileTime(slot));
     return profile;
 }
 
-// MARK: Lights
-
 namespace {
-/// Puffco's app uses list 0 as scratch, 1-4 for profiles and 5-6 for the lantern.
+// Puffco's app uses list 0 as scratch, 1-4 for profiles and 5-6 for the lantern.
 uint8_t profileList(int slot) { return static_cast<uint8_t>(slot + 1); }
 }  // namespace
 
 std::optional<StoredLight> PeakPro::readLight(int slot) {
-    // Themes may be longer than anything Puffy writes.
     auto value = client_.readAllIfAvailable(fields::profileLight(slot), 4096);
     if (!value) return std::nullopt;
     const auto lists = LightPattern::listsInPointer(*value);
@@ -402,6 +425,117 @@ void PeakPro::setProfileLight(int slot, const ProfileLight& light) {
     if (!light.looksLike(saved.light)) throw PeakError(PeakError::Kind::notSaved);
 }
 
+std::optional<PeakError::Kind> SavedProfile::problem() const {
+    if (!limits::allowsCelsius(celsius)) return PeakError::Kind::temperatureOutOfRange;
+    if (!limits::allowsSeconds(seconds)) return PeakError::Kind::timeOutOfRange;
+    if (name.size() > limits::profileNameBytes) return PeakError::Kind::nameTooLong;
+    if (boost && (!boost->isValid() || celsius + boost->celsius() > limits::maxCelsius + limits::tolerance)) {
+        return PeakError::Kind::boostOutOfRange;
+    }
+    return std::nullopt;
+}
+
+SavedProfile SavedProfile::copying(const HeatProfile& profile) {
+    SavedProfile saved;
+    saved.id = newProfileId();
+    saved.name = profile.name;
+    saved.celsius = profile.celsius;
+    saved.seconds = profile.seconds;
+    saved.vapor = profile.vapor;
+    saved.boost = profile.boost;
+    saved.light = profile.storedLight;
+    return saved;
+}
+
+std::string newProfileId() {
+    uint8_t bytes[16] = {};
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+        throw std::runtime_error("No random numbers.");
+    }
+    bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0F) | 0x40);
+    bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3F) | 0x80);
+    static constexpr char digits[] = "0123456789ABCDEF";
+    std::string out;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out += '-';
+        out += digits[bytes[i] >> 4];
+        out += digits[bytes[i] & 0x0F];
+    }
+    return out;
+}
+
+void PeakPro::replaceProfile(int slot, const SavedProfile& saved) {
+    if (!limits::isSlot(slot)) throw PeakError(PeakError::Kind::invalidSlot);
+    if (const auto problem = saved.problem()) throw PeakError(*problem);
+    if (readOnly_) throw PeakError(PeakError::Kind::readOnly);
+    requireNotHeating();
+    if (snapshot().cleaningCelsius) throw PeakError(PeakError::Kind::notDuringCleaning);
+    restoreProfile();
+
+    const auto stored = readProfile(slot);
+    const auto vapor = stored.vapor && saved.vapor ? saved.vapor : stored.vapor;
+    const auto boost = stored.boost && saved.boost ? saved.boost : stored.boost;
+    if (boost && saved.celsius + boost->celsius() > limits::maxCelsius + limits::tolerance) {
+        throw PeakError(PeakError::Kind::boostOutOfRange);
+    }
+
+    // First, because it's the only part the device may refuse.
+    if (saved.light) writeStoredLight(slot, *saved.light);
+    if (stored.celsius != saved.celsius) client_.write(fields::profileTemperature(slot), saved.celsius);
+    if (stored.seconds != saved.seconds) client_.write(fields::profileTime(slot), saved.seconds);
+    if (stored.name != saved.name) client_.write(fields::profileName(slot), saved.name);
+    if (vapor && vapor != stored.vapor) client_.write(fields::profileVapor(slot), *vapor);
+    if (boost && boost != stored.boost) {
+        client_.write(fields::profileBoostHeat(slot), boost->fahrenheit);
+        client_.write(fields::profileBoostTime(slot), boost->seconds);
+    }
+
+    const auto now = reload(slot);
+    const bool matches = isClose(now.celsius, saved.celsius) && isClose(now.seconds, saved.seconds) &&
+                         now.name == saved.name && (!vapor || (now.vapor && isClose(*now.vapor, *vapor))) &&
+                         (!boost || (now.boost && isClose(now.boost->fahrenheit, boost->fahrenheit) &&
+                                     isClose(now.boost->seconds, boost->seconds)));
+    if (!matches || (saved.light && !hasLight(now, *saved.light, slot))) throw PeakError(PeakError::Kind::notSaved);
+}
+
+void PeakPro::writeStoredLight(int slot, const StoredLight& light) {
+    const auto stored = client_.readAllIfAvailable(fields::profileLight(slot));
+    const auto format = stored ? lightFormat(*stored) : std::nullopt;
+    if (!format) throw PeakError(PeakError::Kind::lightsNotSupported);
+    if (light.format() != format) {
+        if (const auto pattern = light.pattern(lightLayout_)) return writeStoredLight(slot, pattern->stored(*format));
+        const auto zones = light.light(lightLayout_);
+        if (!zones) throw PeakError(PeakError::Kind::lightsNotSupported);
+        Bytes value;
+        if (*format == LightFormat::lamp) {
+            value = zones->lamp();
+        } else if (zones->isOneColor()) {
+            value = zones->singleColor();
+        } else {
+            const auto list = profileList(slot);
+            client_.writeAll(fields::colorList(list), zones->colorList());
+            client_.writeAll(fields::offsetList(list), zones->offsetList());
+            value = zones->pointer(list);
+        }
+        return writeLightValue(slot, value, *format);
+    }
+    const auto list = profileList(slot);
+    if (light.colors && light.offsets) {
+        client_.writeAll(fields::colorList(list), *light.colors);
+        client_.writeAll(fields::offsetList(list), *light.offsets);
+    }
+    writeLightValue(slot, light.valueInList(list), *format);
+}
+
+bool PeakPro::hasLight(const HeatProfile& profile, const StoredLight& light, int slot) const {
+    if (!profile.storedLight || light.format() != profile.storedLight->format()) return true;
+    // The device may leave old bytes after a shorter value.
+    const auto expected = light.valueInList(profileList(slot));
+    const auto& value = profile.storedLight->value;
+    return value.size() >= expected.size() && std::equal(expected.begin(), expected.end(), value.begin()) &&
+           profile.storedLight->colors == light.colors && profile.storedLight->offsets == light.offsets;
+}
+
 void PeakPro::writeLightValue(int slot, const Bytes& value, LightFormat format) {
     client_.writeAll(fields::profileLight(slot), value);
     if (format != LightFormat::shortForm) return;
@@ -414,33 +548,41 @@ void PeakPro::writeLightValue(int slot, const Bytes& value, LightFormat format) 
     }
 }
 
-// MARK: Battery and settings
+void PeakPro::requireIdle() {
+    if (readOnly_) throw PeakError(PeakError::Kind::readOnly);
+    if (snapshot().connection != Connection::connected) throw PeakError(PeakError::Kind::notConnected);
+    requireNotHeating();
+}
 
 void PeakPro::setChargeLimit(float percent) {
     if (percent < 50 || percent > 100) throw PeakError(PeakError::Kind::invalidChargeLimit);
+    requireIdle();
     client_.write(fields::chargeLimit, percent);
     readBattery();
     if (std::abs(snapshot().chargeLimit.value_or(100) - percent) >= 1) throw PeakError(PeakError::Kind::notSaved);
 }
 
 void PeakPro::setStealth(bool on) {
-    ++settingsChanges_;
+    requireIdle();
     client_.write(fields::stealth, static_cast<uint8_t>(on ? 1 : 0));
+    ++settingsChanges_;
     update([&](PeakSnapshot& s) { s.settings.stealth = on; });
 }
 
 void PeakPro::setBrightness(float level) {
     const auto value = static_cast<uint8_t>(std::lround(std::clamp(level, 0.15f, 1.0f) * 255));
-    ++settingsChanges_;
+    requireIdle();
     client_.write(fields::brightness, Bytes(4, value));
+    ++settingsChanges_;
     update([&](PeakSnapshot& s) { s.settings.brightness = value / 255.0f; });
 }
 
 void PeakPro::lanternOn(std::optional<LightColor> color) {
-    ++settingsChanges_;
+    requireIdle();
     if (color) client_.write(fields::lanternColor, *color);
     client_.write(fields::lantern, uint8_t{1});
     client_.write(fields::lanternTime, 7200.0f);
+    ++settingsChanges_;
     update([&](PeakSnapshot& s) {
         s.settings.lanternOn = true;
         if (color) s.settings.lanternColor = color;
@@ -448,20 +590,23 @@ void PeakPro::lanternOn(std::optional<LightColor> color) {
 }
 
 void PeakPro::lanternOff() {
-    ++settingsChanges_;
+    requireIdle();
     client_.write(fields::lantern, uint8_t{0});
+    ++settingsChanges_;
     update([](PeakSnapshot& s) { s.settings.lanternOn = false; });
 }
 
 void PeakPro::setReadyProfile(std::optional<int> slot) {
     if (slot && !limits::isSlot(*slot)) throw PeakError(PeakError::Kind::invalidSlot);
-    ++settingsChanges_;
+    requireIdle();
     client_.write(fields::readyProfile, static_cast<float>(slot.value_or(-1)));
+    ++settingsChanges_;
     update([&](PeakSnapshot& s) { s.settings.readySlot = slot; });
 }
 
 void PeakPro::rename(const std::string& name) {
     if (name.size() > limits::deviceNameBytes) throw PeakError(PeakError::Kind::nameTooLong);
+    requireIdle();
     client_.write(fields::name, name);
     update([&](PeakSnapshot& s) { s.info.name = name; });
 }
@@ -470,8 +615,6 @@ void PeakPro::sleep() {
     requireNotHeating();
     client_.write(fields::mode, ModeCommand::sleep);
 }
-
-// MARK: Polling
 
 void PeakPro::startPolling() {
     stopPolling();
@@ -534,18 +677,16 @@ std::optional<std::chrono::milliseconds> PeakPro::poll() {
             if (lastSlowPoll_ == 0 || since(lastSlowPoll_) > 30s) {
                 readBattery();
                 readSettings();
+            } else if (since(lastBatteryPoll_) > 3s) {
+                readBatteryQuickly();
             }
         }
-    } catch (const LoraxError& error) {
-        if (error.kind == LoraxError::Kind::notConnected) {
+    } catch (const std::exception& error) {
+        const auto* lorax = dynamic_cast<const LoraxError*>(&error);
+        if (lorax && lorax->kind == LoraxError::Kind::notConnected) {
             update([](PeakSnapshot& s) { s.connection = Connection::disconnected; });
             return std::nullopt;
         }
-        const int failed = ++failedPolls_;
-        if (isHeating(snapshot().state) && failed >= 2 && since(lastReading_) > 4s) {
-            stopForFault(PeakSnapshot::Fault::lostReadings);
-        }
-    } catch (const std::exception&) {
         // Anything else counts as a missed reading, so a heating bowl still gets stopped.
         const int failed = ++failedPolls_;
         if (isHeating(snapshot().state) && failed >= 2 && since(lastReading_) > 4s) {
@@ -564,11 +705,28 @@ void PeakPro::stopForFault(PeakSnapshot::Fault fault) {
     }
 }
 
-void PeakPro::readBattery() {
+void PeakPro::readBatteryQuickly() {
+    lastBatteryPoll_ = ticks(Clock::now());
     const auto battery = client_.readIfAvailable(fields::battery);
     const auto chargeCode = client_.readIfAvailable(fields::chargeState);
     const auto charge = chargeCode ? chargeState(*chargeCode) : ChargeState::unknown;
-    // Out of range means this firmware uses the field for something else.
+    const auto sourceCode = client_.readIfAvailable(fields::chargeSource);
+    const auto source = sourceCode ? chargeSource(*sourceCode) : ChargeSource::unknown;
+    const auto before = snapshot();
+    if (charge != before.charge || source != before.chargeSource) {
+        readBattery();
+        return;
+    }
+    update([&](PeakSnapshot& s) { s.battery = battery; });
+}
+
+void PeakPro::readBattery() {
+    lastBatteryPoll_ = ticks(Clock::now());
+    const auto battery = client_.readIfAvailable(fields::battery);
+    const auto chargeCode = client_.readIfAvailable(fields::chargeState);
+    const auto charge = chargeCode ? chargeState(*chargeCode) : ChargeState::unknown;
+    const auto sourceCode = client_.readIfAvailable(fields::chargeSource);
+    const auto source = sourceCode ? chargeSource(*sourceCode) : ChargeSource::unknown;
     auto limit = client_.readIfAvailable(fields::chargeLimit);
     if (limit && (*limit < 20 || *limit > 100)) limit.reset();
     const bool isCharging = charge == ChargeState::charging || charge == ChargeState::toppingUp;
@@ -587,7 +745,9 @@ void PeakPro::readBattery() {
         if (dabs) s.info.totalDabs = static_cast<int>(std::lround(*dabs));
         s.battery = battery;
         s.charge = charge;
+        s.chargeSource = source;
         s.chargeLimit = limit && *limit < 99.5f ? limit : std::nullopt;
+        s.canLimitCharge = limit.has_value();
         s.timeToFull = timeToFull;
         s.sessionsLeft = sessions;
     });
@@ -596,7 +756,6 @@ void PeakPro::readBattery() {
 PeakState PeakPro::readState(bool urgent) {
     const auto state = peakState(client_.read(fields::state, urgent));
     update([&](PeakSnapshot& s) {
-        // The timer restarts with every state.
         if (s.state != state) {
             s.elapsed.reset();
             s.total.reset();

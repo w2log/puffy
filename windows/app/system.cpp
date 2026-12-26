@@ -57,7 +57,6 @@ bool startsWithWindows() {
     wchar_t value[1024];
     DWORD size = sizeof(value);
     if (RegGetValueW(HKEY_CURRENT_USER, runKey, appName, RRF_RT_REG_SZ, nullptr, value, &size) != ERROR_SUCCESS) return false;
-    // Only counts if it starts this copy.
     return std::wstring(value).find(exePath().wstring()) != std::wstring::npos;
 }
 
@@ -142,7 +141,6 @@ bool removeStreamDeckPlugin() {
     std::filesystem::create_directories(pluginRemovalMarker().parent_path(), error);
     HANDLE marker = CreateFileW(pluginRemovalMarker().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (marker != INVALID_HANDLE_VALUE) CloseHandle(marker);
-    // Whatever isn't in use goes now.
     std::filesystem::remove_all(folder, error);
     if (std::filesystem::exists(folder, error)) return false;
     cancelPluginRemoval();

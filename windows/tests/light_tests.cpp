@@ -1,5 +1,3 @@
-// Port of PuffyKitTests/LightTests.swift.
-
 #include "check.h"
 #include "device/peak_pro.h"
 #include "protocol/peak_fields.h"
@@ -27,7 +25,7 @@ Bytes offsetsEvery(uint32_t step) {
 
 }  // namespace
 
-/// Offsets from Puffco's app for six regions.
+// Offsets from Puffco's app for six regions.
 TEST(offsetsMatchPuffco) {
     CHECK(ProfileLight(LightLayout::original, red).offsets() == (std::vector<uint32_t>{
         0, 0, 16384, 16384, 16384, 0, 65536, 8192, 12288, 65536,
@@ -85,7 +83,6 @@ TEST(patternStoredRoundTrip) {
     for (int i = 0; i < 20; ++i) offsets.push_back(i * 0.5);
     const auto pattern = LightPattern::make(colors, offsets, 30, Animation::steady);
     CHECK(pattern.has_value());
-    // More than 32 colors get resampled.
     const auto shortStored = pattern->stored(LightFormat::shortForm);
     CHECK(shortStored.value[7] == 32);
     const auto back = shortStored.pattern(LightLayout::original);

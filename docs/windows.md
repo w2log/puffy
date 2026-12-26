@@ -4,6 +4,8 @@ A small Windows app that controls a Peak Pro over Bluetooth and sets up the Puff
 
 The window (`puffy-companion.exe`) connects to a Peak Pro, shows the live temperature, starts and stops sessions, adds heat and time, picks profiles and sets their light colors, and cleans the chamber. Escape stops a session. `--demo` starts it with a simulated Peak.
 
+**Edit** on a profile changes its name, temperature, time, vapor control and boost (type a number, or use − and +), with the same limits as Puffy on iPhone: 400 to 590 °F, 15 to 120 seconds, and a boost of up to +36 °F and +60 seconds that keeps the session at 590 °F or below. Extreme vapor control is offered with a 3DXL chamber. **Save to Device** writes the changes to the Peak; **Save as New** keeps the edited profile on this PC instead, with the Peak's lights, and leaves the Peak as it is. **Settings** renames the Peak, changes stealth mode, the lantern and its color, brightness and the charge limit, and shows its chamber, lifetime dabs, firmware (letters and build) and serial number. Nothing on the Peak changes while it heats.
+
 ## Installing
 
 `PuffySetup.exe` installs for the current user, without administrator rights, into `%LOCALAPPDATA%\Programs\Puffy Companion`. It adds a Start menu shortcut and an entry in Apps & features, and can start Puffy with Windows. Running a newer setup updates the installed copy in place; it closes the running one first.
@@ -18,9 +20,21 @@ Uninstall from Apps & features. It removes the Stream Deck plugin too, and can a
 
 **Clean** warms the empty chamber to 300, 325 or 350 °F for 30 seconds, like Puffy on iOS. It lends profile 4 for that and puts it back afterwards, with a backup in `%LOCALAPPDATA%\Puffy\backups` in case Puffy or Windows stops first. If the Peak heats more than 3 °F past the cleaning temperature, Puffy stops it. +10 °F is off while cleaning, also on Stream Deck. The Clean key starts one from Stream Deck; with no dialog to ask whether the chamber is empty, it takes a 2-second hold.
 
+## Saved profiles
+
+**Saved ›** in the window, or **Saved profiles** when no Peak is connected, lists profiles kept on this PC in `%LOCALAPPDATA%\Puffy\profiles.json`, in the same format as Puffy on iPhone. **Put on Peak** replaces one of the four profiles on the device with it: name, temperature, time, vapor control, boost and lights, with the same limits as everything else. Click one to edit it here: **Save** changes it, and **Save as New** keeps the edited one as another saved profile, with a new ID.
+
+Moving profiles to or from the iPhone needs a version of Puffy for iPhone newer than 0.6.2.
+
+**Get from phone** receives them from Puffy on iPhone. There, open **Profiles** and tap **Send to PC**. The PC finds the iPhone over Bluetooth with no pairing, both screens show a 4-digit code, and once you tap **Send** on the iPhone the profiles come over encrypted with a key made for that one exchange. Profiles outside the limits are skipped, and a profile with the same ID as one already here replaces it.
+
+**Send to phone** goes the other way. Choose the profiles, then on the iPhone open **Profiles** and tap **Get from PC**. Both screens show a 4-digit code, and nothing goes until you click **Send** on the PC. The iPhone then lists what arrived and keeps it only when you tap **Keep** there too. The iPhone skips profiles outside its limits too. Bluetooth is only used while one of these is under way.
+
+How the exchange works is described in `windows/src/transfer/transfer.h`; the iPhone app has the other half, and both are tested against the same vectors.
+
 ## Stream Deck
 
-The build makes `dev.puffy.peak.streamDeckPlugin` next to the companion. **Add Puffy to Stream Deck** in the window opens it, and Stream Deck asks before installing.
+The build makes `dev.puffy.peak.streamDeckPlugin` next to the companion. The Stream Deck group in **Settings** shows whether Stream Deck is running, the plugin's version, whether the plugin is connected, and the Stream Decks plugged in. **Install plugin** (or **Update** or **Reinstall**) there opens the plugin file, and Stream Deck asks before installing.
 
 The plugin (`puffy-plugin.exe`) never talks to the Peak. Every press goes to the companion over a named pipe only the current Windows user can open, so the companion's safety rules cover the Stream Deck too.
 
@@ -36,7 +50,7 @@ The plugin (`puffy-plugin.exe`) never talks to the Peak. Every press goes to the
 | Status (dial) | Bowl temperature, state and battery. Push to open the companion |
 | Clean (dial) | Turn to choose 300, 325 or 350 °F. Hold 2 seconds to clean. Push, or tap the screen, to stop |
 
-**Layout…** in the window opens the layout builder: pick a Stream Deck model (the ones in your Stream Deck profiles come first), click keys and dials to change them, then **Add to Stream Deck**. It writes a `.streamDeckProfile` and Stream Deck asks before importing it. Layouts are kept per model in `%LOCALAPPDATA%\Puffy\layouts.ini`.
+**Layout editor** in **Settings** opens the layout builder: pick a Stream Deck model (the ones in your Stream Deck profiles come first), click keys and dials to change them, then **Add to Stream Deck**. It writes a `.streamDeckProfile` and Stream Deck asks before importing it. Layouts are kept per model in `%LOCALAPPDATA%\Puffy\layouts.ini`.
 
 `tools/make_icons.py` draws the plugin's icons (needs Pillow).
 
@@ -50,6 +64,7 @@ The code is in [`windows`](../windows).
 | `src/transport` | `LoraxClient` (one request at a time, urgent commands first), `BleLink` (C++/WinRT) and `SimulatedPeak` for the demo and tests |
 | `src/device` | `PeakPro`, the device model. Polls the Peak and enforces every safety rule: temperature and time limits, the 600 °F cutoff, stopping when readings are lost, confirmed stops |
 | `src/device/lights.cpp` | Profile lights: zones, themes and both ways the Peak stores them |
+| `src/transfer` | Moving profiles to and from Puffy on iPhone: the exchange both ways and its crypto (BCrypt), the Bluetooth link to the iPhone, and `profiles.json` |
 | `src/device/cleaning.cpp` | Cleaning: borrowing profile 4, watching the heater, and putting the profile back |
 | `src/ipc` | The named pipe between the companion and the plugin |
 | `src/deck` | The layout builder: device shapes, layouts and the Stream Deck profile file (a small zip writer) |
@@ -85,11 +100,11 @@ The build ends with `build\PuffySetup.exe`, which carries the companion and the 
 [`.github/workflows/windows-release.yml`](../.github/workflows/windows-release.yml) builds and tests on GitHub, then publishes a release with `PuffySetup.exe`, `puffy-companion.exe`, the Stream Deck plugin and their SHA-256 sums. Raise the version in `windows/CMakeLists.txt` (and `PUFFY_PLUGIN_VERSION` if the plugin changed), commit, then push a tag that matches it:
 
 ```powershell
-git tag windows-v0.3.4
+git tag windows-v0.4.0
 ```
 
 ```powershell
-git push origin windows-v0.3.4
+git push origin windows-v0.4.0
 ```
 
 The workflow stops if the tag and `CMakeLists.txt` disagree. Run it by hand from the Actions tab to build without releasing; the files are then kept as a workflow artifact.

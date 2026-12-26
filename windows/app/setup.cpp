@@ -1,5 +1,5 @@
-// PuffySetup.exe: installs Puffy Companion for the current user, no administrator rights needed.
-// The companion and the Stream Deck plugin are inside it as resources.
+// Installs Puffy Companion for the current user, no administrator rights needed. The companion and
+// the Stream Deck plugin are inside as resources.
 
 #include "system.h"
 #include "version.h"
@@ -35,7 +35,7 @@ Payload payload(int id) {
     return {LockResource(loaded), SizeofResource(nullptr, found)};
 }
 
-/// Writes beside the file, then swaps it in, so a failed write never leaves half a file.
+// Writes beside the file, then swaps it in, so a failed write never leaves half a file.
 bool write(const std::filesystem::path& path, const Payload& data) {
     if (!data.data) return false;
     const auto temporary = path.wstring() + L".new";
@@ -66,7 +66,6 @@ void fail(const std::wstring& message) {
     TaskDialogIndirect(&dialog, nullptr, nullptr, nullptr);
 }
 
-/// What to say: a new install, an update, or the same version again.
 std::wstring heading() {
     const auto installed = system::installedVersion();
     if (installed.empty()) return L"Install Puffy Companion";
@@ -103,7 +102,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     BOOL startsWithWindows = TRUE;
     if (FAILED(TaskDialogIndirect(&dialog, &pressed, nullptr, &startsWithWindows)) || pressed != IDOK) return 1;
 
-    // An update replaces the running exe, so that copy closes first.
     if (!system::closeRunningCopy(15000)) {
         fail(L"Puffy Companion is still running. Quit it from its icon in the notification area, then run Setup again.");
         return 1;
@@ -123,10 +121,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     system::createShortcut(system::startMenuShortcut(), exe, L"Controls your Peak Pro and sets up Puffy for Stream Deck");
     system::registerUninstall(folder, PUFFY_VERSION_WIDE, (companion.size + plugin.size) / 1024 + 1);
     system::setStartsWithWindows(startsWithWindows != FALSE, exe);
-    // An uninstall may have asked the plugin to remove itself. Reinstalling keeps it.
+    // An uninstall may have asked the plugin to remove itself.
     system::cancelPluginRemoval();
 
-    // The companion takes it from here, including the Stream Deck setup the first time.
     ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, folder.c_str(), SW_SHOWNORMAL);
     return 0;
 }

@@ -5,7 +5,6 @@
 
 #include <functional>
 
-/// A value on the device, by path. Port of PuffyKit's Field.swift.
 namespace puffy {
 
 template <class T>

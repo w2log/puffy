@@ -18,7 +18,7 @@ const char* describe(LoraxError::Kind kind) {
     return "Lorax error.";
 }
 
-/// Has to fit into one Bluetooth packet. Longer messages get no reply.
+// Has to fit into one Bluetooth packet. Longer messages get no reply.
 constexpr size_t readPart = 96;
 constexpr size_t writePart = 80;
 
@@ -35,8 +35,6 @@ LoraxClient::LoraxClient(Link& link, std::chrono::milliseconds timeout, bool rea
 
 LoraxClient::~LoraxClient() { disconnect(); }
 
-// MARK: Connection
-
 void LoraxClient::connect() {
     disconnect();
     int current = 0;
@@ -51,7 +49,6 @@ void LoraxClient::connect() {
             [this, current] { linkDropped(current); });
         {
             std::lock_guard lock(mutex_);
-            // Dropped while opening.
             if (!isOpen_ || connection_ != current) throw LoraxError(LoraxError::Kind::notConnected);
         }
         unlock();
@@ -110,8 +107,6 @@ void LoraxClient::dropLocked(int connection) {
     changed_.notify_all();
 }
 
-// MARK: Long values
-
 std::optional<Bytes> LoraxClient::readAllIfAvailable(const Field<Bytes>& field, size_t longest) {
     Bytes value;
     while (value.size() < longest) {
@@ -151,8 +146,6 @@ void LoraxClient::writeAll(const Field<Bytes>& field, const Bytes& value) {
     }
 }
 
-// MARK: Requests
-
 Bytes LoraxClient::request(lorax::Opcode opcode, const Bytes& payload, bool urgent) {
     std::unique_lock lock(mutex_);
     takeTurn(lock, urgent);
@@ -166,7 +159,7 @@ Bytes LoraxClient::request(lorax::Opcode opcode, const Bytes& payload, bool urge
     }
 }
 
-/// Holds the lock again whenever it returns or throws.
+// Holds the lock again whenever it returns or throws.
 Bytes LoraxClient::exchange(std::unique_lock<std::mutex>& lock, lorax::Opcode opcode, const Bytes& payload) {
     if (!isOpen_) throw LoraxError(LoraxError::Kind::notConnected);
 
@@ -178,12 +171,16 @@ Bytes LoraxClient::exchange(std::unique_lock<std::mutex>& lock, lorax::Opcode op
     lock.unlock();
     try {
         link_.send(frame);
-    } catch (const std::exception& error) {
+    } catch (...) {
         lock.lock();
         pending_.reset();
-        // Callers only need to handle Lorax errors.
-        if (const auto* lorax = dynamic_cast<const LoraxError*>(&error)) throw *lorax;
-        throw LoraxError(LoraxError::Kind::notConnected, 0, error.what());
+        try {
+            throw;
+        } catch (const LoraxError&) {
+            throw;
+        } catch (const std::exception& error) {
+            throw LoraxError(LoraxError::Kind::notConnected, 0, error.what());
+        }
     }
     lock.lock();
 

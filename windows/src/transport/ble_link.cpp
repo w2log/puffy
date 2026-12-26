@@ -1,13 +1,9 @@
 #include "transport/ble_link.h"
 
+#include "transport/gatt.h"
+
 #include <winrt/Windows.Devices.Bluetooth.Advertisement.h>
-#include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
-#include <winrt/Windows.Devices.Bluetooth.h>
 #include <winrt/Windows.Devices.Enumeration.h>
-#include <winrt/Windows.Devices.Radios.h>
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
 #include <cctype>
@@ -23,8 +19,7 @@ using namespace winrt::Windows::Devices::Bluetooth;
 using namespace winrt::Windows::Devices::Bluetooth::Advertisement;
 using namespace winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
 using namespace winrt::Windows::Devices::Enumeration;
-using namespace winrt::Windows::Devices::Radios;
-using namespace winrt::Windows::Storage::Streams;
+using namespace gatt;
 
 namespace {
 
@@ -34,36 +29,14 @@ const guid version{"05434BCA-CC7F-4EF6-BBB3-B1C520B9800C"};
 const guid command{"60133D5C-5727-4F2C-9697-D842C5292A3C"};
 const guid reply{"8DC5EC05-8F7D-45AD-99DB-3FBDE65DBD9C"};
 const guid event{"43312CD1-7D34-46CE-A7D3-0A98FD9B4CB8"};
-/// Firmware older than AB.
+// Firmware older than AB.
 const guid legacy{"06CAF9C0-74D3-454F-9BE9-E30CD999C17A"};
 const guid update{"1D14D6EE-FD63-4FA1-BFA4-8F47B42119F0"};
-/// Protected, so reading it pairs.
+// Protected, so reading it triggers pairing.
 const guid updateVersion{"0D77CC11-4AC1-49F2-BFA9-CD96AC7A92F8"};
 }  // namespace uuid
 
 constexpr uint16_t puffcoCompany = 3075;
-
-Bytes toBytes(const IBuffer& buffer) {
-    Bytes out(buffer.Length());
-    DataReader::FromBuffer(buffer).ReadBytes(out);
-    return out;
-}
-
-IBuffer toBuffer(const Bytes& bytes) {
-    DataWriter writer;
-    writer.WriteBytes(array_view<const uint8_t>(bytes.data(), bytes.data() + bytes.size()));
-    return writer.DetachBuffer();
-}
-
-void checkRadio() {
-    const auto adapter = BluetoothAdapter::GetDefaultAsync().get();
-    if (!adapter || !adapter.IsLowEnergySupported()) {
-        throw BluetoothError(BluetoothError::Kind::unavailable, "This PC has no Bluetooth LE adapter.");
-    }
-    if (const auto radio = adapter.GetRadioAsync().get(); radio && radio.State() != RadioState::On) {
-        throw BluetoothError(BluetoothError::Kind::poweredOff, "Bluetooth is turned off.");
-    }
-}
 
 std::string lowercase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -81,17 +54,9 @@ bool isPeak(const BluetoothLEAdvertisement& advertisement, const std::string& na
     return lower.rfind("peak", 0) == 0 || lower.rfind("puffco", 0) == 0;
 }
 
-GattCharacteristic findCharacteristic(const GattDeviceService& service, const guid& id) {
-    const auto result = service.GetCharacteristicsForUuidAsync(id, BluetoothCacheMode::Uncached).get();
-    if (result.Status() != GattCommunicationStatus::Success || result.Characteristics().Size() == 0) return nullptr;
-    return result.Characteristics().GetAt(0);
-}
-
 }  // namespace
 
 BluetoothError::BluetoothError(Kind kind, std::string message) : std::runtime_error(std::move(message)), kind(kind) {}
-
-// MARK: Addresses
 
 std::string formatAddress(uint64_t address) {
     char text[18];
@@ -120,42 +85,91 @@ std::optional<uint64_t> parseAddress(std::string_view text) {
     return address;
 }
 
-// MARK: Scanning
+namespace {
 
-std::vector<DiscoveredPeak> scanForPeaks(std::chrono::milliseconds duration) {
-    checkRadio();
+struct Found {
     std::mutex mutex;
-    std::map<uint64_t, DiscoveredPeak> found;
+    std::map<uint64_t, DiscoveredPeak> peaks;
+};
 
+void listen(const std::shared_ptr<Found>& found, std::chrono::milliseconds duration) {
     BluetoothLEAdvertisementWatcher watcher;
     watcher.ScanningMode(BluetoothLEScanningMode::Active);
-    watcher.Received([&](const auto&, const BluetoothLEAdvertisementReceivedEventArgs& args) {
+    // Shared, because a handler can still be running after Stop.
+    watcher.Received([found](const auto&, const BluetoothLEAdvertisementReceivedEventArgs& args) {
         const auto name = to_string(args.Advertisement().LocalName());
-        std::lock_guard lock(mutex);
-        auto known = found.find(args.BluetoothAddress());
+        std::lock_guard lock(found->mutex);
         // The name often comes in a separate scan response, which doesn't list the services.
-        if (known != found.end()) {
+        if (auto known = found->peaks.find(args.BluetoothAddress()); known != found->peaks.end()) {
             if (!name.empty()) known->second.name = name;
             known->second.rssi = args.RawSignalStrengthInDBm();
             return;
         }
         if (!isPeak(args.Advertisement(), name)) return;
-        found[args.BluetoothAddress()] = {args.BluetoothAddress(), name, args.RawSignalStrengthInDBm()};
+        found->peaks[args.BluetoothAddress()] = {args.BluetoothAddress(), name, args.RawSignalStrengthInDBm()};
     });
     watcher.Start();
     std::this_thread::sleep_for(duration);
     watcher.Stop();
+}
 
-    std::lock_guard lock(mutex);
+bool hasPeakService(const BluetoothLEDevice& device) {
+    bool found = false;
+    for (const auto& id : {uuid::lorax, uuid::legacy}) {
+        const auto result = device.GetGattServicesForUuidAsync(id, BluetoothCacheMode::Cached).get();
+        if (result.Status() != GattCommunicationStatus::Success) continue;
+        for (const auto& service : result.Services()) {
+            found = true;
+            service.Close();
+        }
+    }
+    return found;
+}
+
+// A connected Peak stops advertising, so the watcher never sees it. Windows still knows it; look it
+// up by service in Windows' cache, which doesn't open a connection.
+void addKnownPeaks(Found& found, const hstring& selector) {
+    for (const auto& info : DeviceInformation::FindAllAsync(selector).get()) {
+        try {
+            const auto device = BluetoothLEDevice::FromIdAsync(info.Id()).get();
+            if (!device) continue;
+            const auto address = device.BluetoothAddress();
+            const bool isOne = hasPeakService(device);
+            const auto name = to_string(device.Name());
+            device.Close();
+            std::lock_guard lock(found.mutex);
+            if (isOne) found.peaks.try_emplace(address, DiscoveredPeak{address, name, 0});
+        } catch (const hresult_error&) {
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<DiscoveredPeak> scanForPeaks(std::chrono::milliseconds duration) {
+    const auto found = std::make_shared<Found>();
+    try {
+        checkRadio();
+        listen(found, duration);
+    } catch (const hresult_error& error) {
+        throw failed(error);
+    }
+    for (const auto& selector : {BluetoothLEDevice::GetDeviceSelectorFromPairingState(true),
+                                 BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected)}) {
+        try {
+            addKnownPeaks(*found, selector);
+        } catch (const hresult_error&) {
+        }
+    }
+
     std::vector<DiscoveredPeak> peaks;
-    for (auto& [address, peak] : found) {
+    std::lock_guard lock(found->mutex);
+    for (auto& [address, peak] : found->peaks) {
         if (peak.name.empty()) peak.name = "Peak Pro";
         peaks.push_back(peak);
     }
     return peaks;
 }
-
-// MARK: Link
 
 struct BleLink::Impl : std::enable_shared_from_this<BleLink::Impl> {
     uint64_t address;
@@ -205,7 +219,7 @@ void BleLink::open(ReplyHandler onReply, DropHandler onDrop) {
         impl_->connectAndPair();
     } catch (const hresult_error& error) {
         close();
-        throw BluetoothError(BluetoothError::Kind::disconnected, to_string(error.message()));
+        throw failed(error);
     } catch (...) {
         close();
         throw;
@@ -225,9 +239,13 @@ void BleLink::send(const Bytes& frame) {
     if (maxPdu > 3 && frame.size() > static_cast<size_t>(maxPdu - 3)) {
         throw BluetoothError(BluetoothError::Kind::messageTooLong, "The message doesn't fit in one packet.");
     }
-    const auto status = command.WriteValueAsync(toBuffer(frame), GattWriteOption::WriteWithoutResponse).get();
-    if (status != GattCommunicationStatus::Success) {
-        throw BluetoothError(BluetoothError::Kind::disconnected, "Sending to the Peak Pro failed.");
+    try {
+        const auto status = command.WriteValueAsync(toBuffer(frame), GattWriteOption::WriteWithoutResponse).get();
+        if (status != GattCommunicationStatus::Success) {
+            throw BluetoothError(BluetoothError::Kind::disconnected, "Sending to the Peak Pro failed.");
+        }
+    } catch (const hresult_error& error) {
+        throw failed(error);
     }
 }
 
@@ -271,12 +289,12 @@ void BleLink::Impl::connectAndPair() {
     pair();
 
     step("subscribing");
-    // The official app reads the version before subscribing, so we do too.
+    // Puffco's app reads the version before subscribing.
     if (auto version = findCharacteristic(lorax, uuid::version)) version.ReadValueAsync(BluetoothCacheMode::Uncached).get();
     subscribe();
 }
 
-/// Without pairing, the Peak Pro accepts commands but never replies.
+// Without pairing, the Peak Pro accepts commands but never replies.
 void BleLink::Impl::pair() {
     const auto pairing = device.DeviceInformation().Pairing();
     if (!pairing.IsPaired()) {
@@ -326,7 +344,7 @@ void BleLink::Impl::subscribe() {
     if (status != GattCommunicationStatus::Success) {
         throw BluetoothError(BluetoothError::Kind::disconnected, "Couldn't subscribe to the Peak Pro's replies.");
     }
-    // Optional, not every firmware has events.
+    // Not every firmware has events.
     if (event) {
         try {
             event.WriteClientCharacteristicConfigurationDescriptorAsync(

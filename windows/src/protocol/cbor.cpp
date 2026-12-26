@@ -53,8 +53,6 @@ const Cbor* Cbor::find(std::string_view key) const {
     return nullptr;
 }
 
-// MARK: Encoding
-
 namespace {
 
 void head(Bytes& out, uint8_t major, uint64_t value) {
@@ -108,8 +106,6 @@ void encode(const Cbor& item, Bytes& out) {
         break;
     }
 }
-
-// MARK: Decoding
 
 struct Reader {
     const Bytes& bytes;

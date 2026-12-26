@@ -1,4 +1,3 @@
-// Port of PuffyKitTests/ProtocolTests.swift.
 // Values marked "hardware" were recorded from a real Peak Pro by puffco-peak-control.
 
 #include "check.h"
@@ -38,7 +37,7 @@ TEST(replyParsing) {
     CHECK(!lorax::parseReply({5, 0}).has_value());
 }
 
-/// Expected value computed with Python's hashlib, same as PuffyKit's test.
+// Expected value computed with Python's hashlib.
 TEST(unlockToken) {
     Bytes seed;
     for (uint8_t i = 0; i < 16; ++i) seed.push_back(i);

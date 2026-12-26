@@ -1,7 +1,5 @@
 #pragma once
 
-// A tiny test harness, so the project needs no test framework.
-
 #include <cmath>
 #include <functional>
 #include <sstream>

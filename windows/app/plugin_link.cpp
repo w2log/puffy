@@ -9,6 +9,8 @@
 
 namespace puffy {
 
+using namespace winrt::Windows::Data::Json;
+
 namespace {
 
 std::string quoted(const std::string& text) {
@@ -83,9 +85,7 @@ std::string profileColors(const HeatProfile& profile) {
     return out + "]";
 }
 
-}  // namespace
-
-static const char* chargeName(ChargeState charge) {
+const char* chargeName(ChargeState charge) {
     switch (charge) {
     case ChargeState::charging: return "charging";
     case ChargeState::toppingUp: return "toppingUp";
@@ -95,6 +95,8 @@ static const char* chargeName(ChargeState charge) {
     default: return "";
     }
 }
+
+}  // namespace
 
 std::string stateJson(const PeakSnapshot& s, bool busy) {
     const bool connected = s.connection == PeakSnapshot::Connection::connected;
@@ -177,9 +179,33 @@ void PluginLink::send(const std::string& line) {
     if (channel) channel->writeLine(line);
 }
 
+void PluginLink::handle(const std::string& line) {
+    JsonObject message{nullptr};
+    if (!JsonObject::TryParse(winrt::to_hstring(line), message)) return;
+    Command command;
+    command.type = winrt::to_string(message.GetNamedString(L"type", L""));
+    if (command.type == "devices") {
+        DeckInfo info;
+        info.known = true;
+        info.streamDeckVersion = winrt::to_string(message.GetNamedString(L"streamDeck", L""));
+        info.pluginVersion = winrt::to_string(message.GetNamedString(L"plugin", L""));
+        for (const auto& value : message.GetNamedArray(L"devices", JsonArray())) {
+            if (value.ValueType() != JsonValueType::Object) continue;
+            info.devices.push_back(winrt::to_string(value.GetObject().GetNamedString(L"name", L"Stream Deck")));
+        }
+        {
+            std::lock_guard lock(mutex_);
+            deckInfo_ = std::move(info);
+        }
+    } else {
+        command.slot = static_cast<int>(message.GetNamedNumber(L"slot", -1));
+        command.fahrenheit = static_cast<float>(message.GetNamedNumber(L"fahrenheit", 0));
+    }
+    if (onCommand_) onCommand_(command);
+}
+
 void PluginLink::serve() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    using namespace winrt::Windows::Data::Json;
     while (WaitForSingleObject(cancel_, 0) != WAIT_OBJECT_0) {
         std::shared_ptr<ipc::Channel> channel = ipc::acceptClient(cancel_);
         if (!channel) {
@@ -196,17 +222,21 @@ void PluginLink::serve() {
         if (!state.empty()) channel->writeLine(state);
         std::string line;
         while (channel->readLine(line, cancel_)) {
-            JsonObject message{nullptr};
-            if (!JsonObject::TryParse(winrt::to_hstring(line), message)) continue;
-            Command command;
-            command.type = winrt::to_string(message.GetNamedString(L"type", L""));
-            command.slot = static_cast<int>(message.GetNamedNumber(L"slot", -1));
-            command.fahrenheit = static_cast<float>(message.GetNamedNumber(L"fahrenheit", 0));
-            if (onCommand_) onCommand_(command);
+            try {
+                handle(line);
+            } catch (const winrt::hresult_error&) {
+                // A field of the wrong type. Skip the message.
+            }
         }
         std::lock_guard lock(mutex_);
         channel_.reset();
+        deckInfo_ = {};
     }
+}
+
+PluginLink::DeckInfo PluginLink::deckInfo() {
+    std::lock_guard lock(mutex_);
+    return deckInfo_;
 }
 
 }  // namespace puffy

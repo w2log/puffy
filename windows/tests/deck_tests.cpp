@@ -1,5 +1,3 @@
-// The layout builder: zip files and Stream Deck profiles.
-
 #include "check.h"
 #include "deck/layout.h"
 #include "deck/zip.h"
@@ -63,7 +61,6 @@ TEST(zipReadsBackWhatItWrites) {
     CHECK(back[1].name == "folder/a.json");
     CHECK(back[1].data == "{\"x\":1}");
     CHECK(back[2].data.size() == 5000);
-    // A damaged byte fails the check.
     auto damaged = archive;
     damaged[82] ^= 1;  // inside folder/a.json's data
     CHECK(zip::read(damaged).empty());
@@ -91,7 +88,6 @@ TEST(layoutsSurviveSaving) {
     layout.dials[3] = Slot::cleanDial;
     const auto text = encode(layout);
     CHECK(decode(plus, text) == layout);
-    // A layout for another device, or a damaged one, isn't used.
     CHECK(!decode(*device("20GAI9901"), text));
     CHECK(!decode(plus, "s,p1|sd"));
     CHECK(!decode(plus, "sd,-,-,-,-,-,-,-|-,-,-,-"));

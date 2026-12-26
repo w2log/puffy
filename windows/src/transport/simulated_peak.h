@@ -10,18 +10,14 @@
 
 namespace puffy {
 
-/// Speaks real Lorax frames, for the demo mode and tests. Port of PuffyKit's SimulatedPeak.swift.
-/// Time advances whenever it gets a request, so there's no timer.
+// Speaks real Lorax frames, for the demo and tests. Time only advances when a request comes in.
 class SimulatedPeak : public Link {
 public:
-    /// `speed` scales simulated time.
     explicit SimulatedPeak(double speed = 1);
 
     void open(ReplyHandler onReply, DropHandler onDrop) override;
     void send(const Bytes& frame) override;
     void close() override;
-
-    // Test controls
 
     template <class T>
     void set(const Field<T>& field, const T& value) {
@@ -39,7 +35,7 @@ public:
     void setIgnoresStop(bool on);
     void setSilent(bool on);
     void setCelsius(float celsius);
-    /// Firmware that won't heat below this, not even when the session target says so.
+    // Firmware that won't heat below this, not even when the session target says so.
     void setMinimumTarget(float celsius);
     PeakState currentState();
     float currentTarget();
@@ -73,9 +69,8 @@ private:
     bool unlocked_ = false;
     PeakState state_ = PeakState::idle;
     float celsius_;
-    /// Session target before added heat.
     float base_ = 0;
-    /// Like the real firmware, a single value with an upper limit.
+    // Like the real firmware, a single value with an upper limit.
     float offset_ = 0;
     float elapsed_ = 0;
     float total_ = 0;

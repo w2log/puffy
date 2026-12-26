@@ -22,7 +22,7 @@ uint16_t get16(const std::string& in, size_t at) {
 
 uint32_t get32(const std::string& in, size_t at) { return get16(in, at) | static_cast<uint32_t>(get16(in, at + 2)) << 16; }
 
-// 1 January 2026, 00:00, in DOS form. A fixed time keeps the output the same for the same input.
+// 1 January 2026, 00:00. A fixed time keeps the output the same for the same input.
 constexpr uint16_t dosTime = 0;
 constexpr uint16_t dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;
 // Bit 11: names are UTF-8.

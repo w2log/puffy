@@ -1,5 +1,5 @@
-// Puffy for Stream Deck: a small native plugin. It never talks to the Peak Pro itself. Every key
-// press goes to Puffy Companion over a local pipe, and the companion enforces the safety rules.
+// The Stream Deck plugin. It never talks to the Peak itself: every key press goes to Puffy Companion
+// over a local pipe, and the companion enforces the safety rules.
 //
 // Stream Deck starts it with: -port N -pluginUUID U -registerEvent E -info JSON
 
@@ -19,6 +19,10 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -37,16 +41,11 @@ constexpr const char* statusDial = "dev.puffy.peak.dial.status";
 constexpr const char* cleanAction = "dev.puffy.peak.clean";
 constexpr const char* batteryAction = "dev.puffy.peak.battery";
 constexpr const char* cleanDial = "dev.puffy.peak.dial.clean";
-/// Turning faster than this sends one command, not a burst.
 constexpr ULONGLONG turnMilliseconds = 400;
-/// How long the session key has to be held to start heating.
 constexpr ULONGLONG holdMilliseconds = 600;
-/// Cleaning can't ask whether the chamber is empty, so it takes a longer, deliberate hold.
+// Cleaning can't ask whether the chamber is empty, so it takes a longer, deliberate hold.
 constexpr ULONGLONG cleanHoldMilliseconds = 2000;
-/// How long the Clean key says it's done.
 constexpr ULONGLONG cleanedNoteMilliseconds = 2 * 60 * 1000;
-
-// MARK: Log
 
 std::mutex logMutex;
 std::ofstream logFile;
@@ -55,8 +54,6 @@ void log(const std::string& line) {
     std::lock_guard lock(logMutex);
     if (logFile) logFile << line << std::endl;
 }
-
-// MARK: Text
 
 std::string quoted(const std::string& text) {
     std::string out = "\"";
@@ -116,13 +113,12 @@ std::string format(const char* pattern, double value) {
     return text;
 }
 
-/// Keeps keys readable: long names get cut with an ellipsis.
 std::string shortened(const std::string& text, size_t limit) {
     if (text.size() <= limit) return text;
-    return text.substr(0, limit - 1) + "\xE2\x80\xA6";
+    size_t end = limit - 1;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
+    return text.substr(0, end) + "\xE2\x80\xA6";
 }
-
-// MARK: State from the companion
 
 struct Profile {
     int slot = 0;
@@ -192,12 +188,8 @@ State parseState(const JsonObject& o) {
     s.cleaning = o.GetNamedBoolean(L"cleaning", false);
     s.cleaningsFinished = static_cast<int>(o.GetNamedNumber(L"cleaningsFinished", 0));
     s.charge = narrow(o.GetNamedString(L"charge", L""));
-    if (o.HasKey(L"timeToFull") && o.GetNamedValue(L"timeToFull").ValueType() == JsonValueType::Number) {
-        s.timeToFull = o.GetNamedNumber(L"timeToFull");
-    }
-    if (o.HasKey(L"sessionsLeft") && o.GetNamedValue(L"sessionsLeft").ValueType() == JsonValueType::Number) {
-        s.sessionsLeft = static_cast<int>(o.GetNamedNumber(L"sessionsLeft"));
-    }
+    s.timeToFull = optionalNumber(o, L"timeToFull");
+    if (const auto left = optionalNumber(o, L"sessionsLeft")) s.sessionsLeft = static_cast<int>(*left);
     for (const auto& item : o.GetNamedArray(L"profiles", JsonArray())) {
         const auto p = item.GetObject();
         Profile profile;
@@ -211,12 +203,9 @@ State parseState(const JsonObject& o) {
     return s;
 }
 
-// MARK: Uninstalling
-
-/// Uninstalling Puffy Companion leaves this file (see app/system.cpp). Stream Deck keeps the plugin
-/// running and its files locked, so the plugin removes itself: a short-lived command deletes the
-/// folder once this process has exited. If Stream Deck starts the plugin again meanwhile, it sees the
-/// file and exits again.
+// Uninstalling Puffy Companion leaves this file (see app/system.cpp). Stream Deck keeps a running
+// plugin's files locked, so a short-lived command deletes the folder once this process has exited. If
+// Stream Deck starts the plugin again meanwhile, it sees the file and exits again.
 bool removeIfUninstalled() {
     const std::wstring marker = puffy::ipc::dataFolder() + L"\\remove-plugin";
     if (GetFileAttributesW(marker.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
@@ -242,10 +231,9 @@ bool removeIfUninstalled() {
     return true;
 }
 
-// MARK: Key images
-
 constexpr const char* orange = "#ff7a1a";
 constexpr const char* red = "#ff453a";
+constexpr const char* green = "#30d158";
 constexpr const char* white = "#ffffff";
 constexpr const char* gray = "#98989d";
 constexpr const char* dim = "#48484a";
@@ -281,7 +269,6 @@ std::string svg(const std::string& body, int width = 144, int height = 144) {
     return "data:image/svg+xml;base64," + base64(document);
 }
 
-/// For any key while the companion or the Peak isn't there.
 std::string offline(const State& s) {
     if (!s.linked) return svg(text(72, 66, 26, white, "Puffy", true) + text(72, 98, 17, gray, "Open app"));
     if (s.connection == "connecting") return svg(text(72, 66, 26, white, "Puffy", true) + text(72, 98, 17, gray, "Connecting"));
@@ -290,19 +277,23 @@ std::string offline(const State& s) {
 
 std::string degrees(double fahrenheit) { return format("%.0f", fahrenheit) + "\xC2\xB0"; }
 
+std::string ring(double progress) {
+    const double circumference = 2 * 3.14159265 * 62;
+    return "<circle cx='72' cy='72' r='62' fill='none' stroke='#2c2c2e' stroke-width='8'/>"
+           "<circle cx='72' cy='72' r='62' fill='none' stroke='" + std::string(orange) +
+           "' stroke-width='8' stroke-linecap='round' transform='rotate(-90 72 72)' stroke-dasharray='" +
+           format("%.1f", circumference * std::clamp(progress, 0.0, 1.0)) + " 999'/>";
+}
+
+std::string sessionRing(const State& s) {
+    return s.elapsed && s.total && *s.total > 0 ? ring(*s.elapsed / *s.total) : "";
+}
+
 std::string sessionImage(const State& s, int slot, bool hold) {
     if (s.connection != "connected") return offline(s);
     if (s.stopUnconfirmed) return svg(text(72, 64, 26, red, "CHECK", true) + text(72, 96, 16, gray, "stop unconfirmed"));
     if (s.heating) {
-        std::string body;
-        if (s.elapsed && s.total && *s.total > 0) {
-            const double progress = std::clamp(*s.elapsed / *s.total, 0.0, 1.0);
-            const double circumference = 2 * 3.14159265 * 62;
-            body += "<circle cx='72' cy='72' r='62' fill='none' stroke='#2c2c2e' stroke-width='8'/>";
-            body += "<circle cx='72' cy='72' r='62' fill='none' stroke='" + std::string(orange) +
-                    "' stroke-width='8' stroke-linecap='round' transform='rotate(-90 72 72)' stroke-dasharray='" +
-                    format("%.1f", circumference * progress) + " 999'/>";
-        }
+        std::string body = sessionRing(s);
         body += text(72, 48, 15, gray, s.cleaning ? "CLEANING" : s.state == "preheating" ? "HEATING" : "READY", true);
         body += text(72, 88, 40, orange, s.fahrenheit ? degrees(*s.fahrenheit) : "--", true);
         body += text(72, 118, 18, red, "STOP", true);
@@ -341,21 +332,11 @@ std::string heatImage(const State& s) {
     return svg(body);
 }
 
-std::string ring(const State& s) {
-    if (!s.elapsed || !s.total || *s.total <= 0) return "";
-    const double progress = std::clamp(*s.elapsed / *s.total, 0.0, 1.0);
-    const double circumference = 2 * 3.14159265 * 62;
-    return "<circle cx='72' cy='72' r='62' fill='none' stroke='#2c2c2e' stroke-width='8'/>"
-           "<circle cx='72' cy='72' r='62' fill='none' stroke='" + std::string(orange) +
-           "' stroke-width='8' stroke-linecap='round' transform='rotate(-90 72 72)' stroke-dasharray='" +
-           format("%.1f", circumference * progress) + " 999'/>";
-}
-
 std::string cleanImage(const State& s, double fahrenheit, bool justCleaned) {
     if (s.connection != "connected") return offline(s);
     if (s.stopUnconfirmed) return svg(text(72, 64, 26, red, "CHECK", true) + text(72, 96, 16, gray, "stop unconfirmed"));
     if (s.heating && s.cleaning) {
-        std::string body = ring(s);
+        std::string body = sessionRing(s);
         body += text(72, 48, 15, gray, "CLEANING", true);
         body += text(72, 88, 40, orange, s.fahrenheit ? degrees(*s.fahrenheit) : "--", true);
         body += text(72, 118, 18, red, "STOP", true);
@@ -366,7 +347,7 @@ std::string cleanImage(const State& s, double fahrenheit, bool justCleaned) {
         return svg(text(72, 58, 24, red, "STOPPED", true) + text(72, 88, 15, gray, "heated more") + text(72, 108, 15, gray, "than it should"));
     }
     if (justCleaned) {
-        return svg(text(72, 54, 26, "#30d158", "Clean", true) + text(72, 86, 16, white, "Once it's warm,") +
+        return svg(text(72, 54, 26, green, "Clean", true) + text(72, 86, 16, white, "Once it's warm,") +
                    text(72, 108, 16, white, "wipe with a swab"));
     }
     std::string body = text(72, 50, 22, white, "Clean", true);
@@ -375,11 +356,8 @@ std::string cleanImage(const State& s, double fahrenheit, bool justCleaned) {
     return svg(body);
 }
 
-constexpr const char* green = "#30d158";
-
 const char* batteryColor(double percent) { return percent < 12 ? red : percent < 30 ? orange : green; }
 
-/// "1 h 20 min" or "25 min".
 std::string duration(double seconds) {
     const int minutes = static_cast<int>(std::ceil(seconds / 60));
     if (minutes < 60) return std::to_string(minutes) + " min";
@@ -392,7 +370,6 @@ std::string batteryImage(const State& s) {
     const double percent = std::clamp(*s.battery, 0.0, 100.0);
     const char* color = batteryColor(percent);
     const bool charging = s.charge == "charging" || s.charge == "toppingUp";
-    // The battery: an outline with a cap, filled to the level.
     std::string body = "<rect x='30' y='18' width='76' height='36' rx='7' fill='none' stroke='" + std::string(gray) +
                        "' stroke-width='4'/><rect x='108' y='28' width='7' height='16' rx='2' fill='" + gray + "'/>";
     body += "<rect x='36' y='24' width='" + format("%.1f", 64 * percent / 100) + "' height='24' rx='3' fill='" + color + "'/>";
@@ -416,8 +393,6 @@ std::string timeImage(const State& s) {
     return svg(body);
 }
 
-// MARK: Dial screens, 200 × 100 each
-
 std::string dialSvg(const std::string& body) { return svg(body, 200, 100); }
 
 std::string dialOffline(const State& s) {
@@ -433,7 +408,6 @@ std::string progressBar(const State& s, int y) {
            "' height='6' rx='3' fill='" + orange + "'/>";
 }
 
-/// `shown` is the profile the dial points at, which can run ahead of the Peak while turning.
 std::string sessionDialImage(const State& s, int shown, bool hold) {
     if (s.connection != "connected") return dialOffline(s);
     if (s.stopUnconfirmed) return dialSvg(text(100, 46, 22, red, "CHECK THE PEAK", true) + text(100, 74, 14, gray, "push to stop again"));
@@ -481,7 +455,6 @@ std::string statusDialImage(const State& s) {
     return dialSvg(body);
 }
 
-/// `fahrenheit` is the dial's choice: 300, 325 or 350.
 std::string cleanDialImage(const State& s, double fahrenheit, bool justCleaned) {
     if (s.connection != "connected") return dialOffline(s);
     if (s.stopUnconfirmed) return dialSvg(text(100, 46, 22, red, "CHECK THE PEAK", true) + text(100, 74, 14, gray, "push to stop again"));
@@ -512,15 +485,8 @@ std::string cleanDialImage(const State& s, double fahrenheit, bool justCleaned) 
     return dialSvg(body);
 }
 
-// MARK: Holding to start
-
-/// While a start or clean is held: the ring fills, and it starts when the ring is full.
 std::string holdKeyImage(double progress, const std::string& title, const std::string& detail, bool started) {
-    const double circumference = 2 * 3.14159265 * 62;
-    std::string body = "<circle cx='72' cy='72' r='62' fill='none' stroke='#2c2c2e' stroke-width='8'/>";
-    body += "<circle cx='72' cy='72' r='62' fill='none' stroke='" + std::string(orange) +
-            "' stroke-width='8' stroke-linecap='round' transform='rotate(-90 72 72)' stroke-dasharray='" +
-            format("%.1f", circumference * std::clamp(progress, 0.0, 1.0)) + " 999'/>";
+    std::string body = ring(progress);
     if (started) return svg(body + text(72, 80, 22, orange, "STARTING", true));
     body += text(72, 62, 20, white, shortened(title, 10), true);
     body += text(72, 88, 17, gray, detail);
@@ -537,8 +503,6 @@ std::string holdDialImage(double progress, const std::string& title, const std::
     body += text(100, 94, 13, orange, "KEEP HOLDING", true);
     return dialSvg(body);
 }
-
-// MARK: Stream Deck connection
 
 class Socket {
 public:
@@ -596,29 +560,37 @@ private:
     std::mutex sendMutex_;
 };
 
-// MARK: Plugin
-
 struct Key {
     std::string action;
-    /// -1 means the selected profile.
     int slot = -1;
     bool hold = true;
-    /// For a Clean key.
     double fahrenheit = 325;
     ULONGLONG downAt = 0;
-    /// The hold was long enough and the start was sent, while it's still held.
     bool fired = false;
     std::string shown;
-    // Dials
     bool isDial = false;
     ULONGLONG turnedAt = 0;
-    /// The profile a session dial was turned to, until the Peak catches up.
+    // The profile a session dial was turned to, until the Peak catches up.
     std::optional<int> turnedTo;
 };
 
 class Plugin {
 public:
     Socket socket;
+
+    void readInfo(const std::string& json) {
+        JsonObject info{nullptr};
+        if (!JsonObject::TryParse(winrt::to_hstring(json), info)) return;
+        std::lock_guard lock(mutex_);
+        streamDeckVersion_ = narrow(info.GetNamedObject(L"application", JsonObject()).GetNamedString(L"version", L""));
+        pluginVersion_ = narrow(info.GetNamedObject(L"plugin", JsonObject()).GetNamedString(L"version", L""));
+        for (const auto& value : info.GetNamedArray(L"devices", JsonArray())) {
+            if (value.ValueType() != JsonValueType::Object) continue;
+            const auto device = value.GetObject();
+            devices_[narrow(device.GetNamedString(L"id", L""))] = {narrow(device.GetNamedString(L"name", L"")),
+                                                                    static_cast<int>(device.GetNamedNumber(L"type", 0))};
+        }
+    }
 
     void run(const std::string& uuid, const std::string& registerEvent) {
         socket.send("{\"event\":" + quoted(registerEvent) + ",\"uuid\":" + quoted(uuid) + "}");
@@ -627,7 +599,13 @@ public:
         std::thread companion([this] { followCompanion(); });
         std::thread holds([this] { watchHolds(); });
         std::string message;
-        while (socket.receive(message)) handle(message);
+        while (socket.receive(message)) {
+            try {
+                handle(message);
+            } catch (const winrt::hresult_error&) {
+                log("skipped a message from Stream Deck");
+            }
+        }
         log("Stream Deck closed the connection");
         SetEvent(quit_);
         {
@@ -639,7 +617,6 @@ public:
     }
 
 private:
-    // MARK: Events from Stream Deck
 
     void handle(const std::string& message) {
         JsonObject event{nullptr};
@@ -672,7 +649,42 @@ private:
             tap(context);
         } else if (name == "propertyInspectorDidAppear" || name == "sendToPlugin") {
             sendProfiles(context, action);
+        } else if (name == "deviceDidConnect") {
+            const auto info = event.GetNamedObject(L"deviceInfo", JsonObject());
+            {
+                std::lock_guard lock(mutex_);
+                devices_[narrow(event.GetNamedString(L"device", L""))] = {narrow(info.GetNamedString(L"name", L"")),
+                                                                         static_cast<int>(info.GetNamedNumber(L"type", 0))};
+            }
+            sendDevices();
+        } else if (name == "deviceDidDisconnect") {
+            {
+                std::lock_guard lock(mutex_);
+                devices_.erase(narrow(event.GetNamedString(L"device", L"")));
+            }
+            sendDevices();
         }
+    }
+
+    void sendDevices() {
+        std::shared_ptr<puffy::ipc::Channel> channel;
+        JsonObject message;
+        {
+            std::lock_guard lock(mutex_);
+            channel = channel_;
+            message.SetNamedValue(L"type", JsonValue::CreateStringValue(L"devices"));
+            message.SetNamedValue(L"streamDeck", JsonValue::CreateStringValue(winrt::to_hstring(streamDeckVersion_)));
+            message.SetNamedValue(L"plugin", JsonValue::CreateStringValue(winrt::to_hstring(pluginVersion_)));
+            JsonArray list;
+            for (const auto& [id, device] : devices_) {
+                JsonObject item;
+                item.SetNamedValue(L"name", JsonValue::CreateStringValue(winrt::to_hstring(device.name)));
+                item.SetNamedValue(L"type", JsonValue::CreateNumberValue(device.type));
+                list.Append(item);
+            }
+            message.SetNamedValue(L"devices", list);
+        }
+        if (channel) channel->writeLine(winrt::to_string(message.Stringify()));
     }
 
     static void applySettings(Key& key, const JsonObject& settings) {
@@ -745,7 +757,6 @@ private:
         redraw();
     }
 
-    /// Sends the start, or the clean, a key or dial asks for.
     void start(const std::string& context, const Key& key, const State& s) {
         if (s.connection != "connected" || s.heating || !s.canStart) return showAlert(context);
         if (key.action == cleanAction || key.action == cleanDial) {
@@ -759,8 +770,6 @@ private:
         command("{\"type\":\"start\",\"slot\":" + std::to_string(slot) + "}", context);
     }
 
-    /// Fills held keys' rings, and starts as soon as a hold is long enough, without waiting for
-    /// the key to come back up.
     void watchHolds() {
         while (WaitForSingleObject(quit_, 40) == WAIT_TIMEOUT) {
             std::vector<std::pair<std::string, Key>> ready;
@@ -799,7 +808,6 @@ private:
         redraw();
         if (s.connection != "connected") return;
         if (key.downAt != 0 && needsHold(key)) {
-            // Let go before the ring filled.
             if (!key.fired && !s.heating) showAlert(context);
         } else if (key.action == profileAction) {
             if (s.heating) return showAlert(context);
@@ -822,7 +830,6 @@ private:
         const ULONGLONG now = GetTickCount64();
 
         if (key.action == sessionDial) {
-            // Turning only ever chooses a profile. It never heats.
             if (s.heating || s.profiles.empty()) return;
             std::vector<int> slots;
             for (const auto& p : s.profiles) slots.push_back(p.slot);
@@ -842,7 +849,6 @@ private:
             redraw();
             command("{\"type\":\"select\",\"slot\":" + std::to_string(slot) + "}", context);
         } else if (key.action == cleanDial) {
-            // Turning only chooses the temperature, and stops at the ends.
             if (s.heating) return;
             const double fahrenheit = std::clamp(key.fahrenheit + 25.0 * (ticks > 0 ? 1 : -1), 300.0, 350.0);
             if (fahrenheit == key.fahrenheit) return;
@@ -851,7 +857,6 @@ private:
                 keys_[context].fahrenheit = fahrenheit;
             }
             redraw();
-            // Kept in the dial's settings, so it's still there next time.
             socket.send("{\"event\":\"setSettings\",\"context\":" + quoted(context) + ",\"payload\":{\"fahrenheit\":" +
                         format("%.0f", fahrenheit) + "}}");
         } else if (key.action == boostDial) {
@@ -866,7 +871,7 @@ private:
         }
     }
 
-    /// A tap on the touch strip stops a session. It never starts one.
+    // A tap on the touch strip stops a session. It never starts one.
     void tap(const std::string& context) {
         State s;
         std::string action;
@@ -880,11 +885,10 @@ private:
         if (!s.linked) return openCompanion();
         if (action == statusDial) return command("{\"type\":\"show\"}", context);
         if (action == cleanDial) {
-            // The clean dial only stops its own cleaning.
             if ((s.heating && s.cleaning) || s.stopUnconfirmed) command("{\"type\":\"stop\"}", context);
             return;
         }
-        if ((s.heating || s.stopUnconfirmed) && action != statusDial) command("{\"type\":\"stop\"}", context);
+        if (s.heating || s.stopUnconfirmed) command("{\"type\":\"stop\"}", context);
     }
 
     void sendProfiles(const std::string& context, const std::string& action) {
@@ -901,8 +905,6 @@ private:
                     ",\"payload\":{\"profiles\":" + profiles + "}}");
     }
 
-    // MARK: Companion
-
     void command(const std::string& message, const std::string& context) {
         std::shared_ptr<puffy::ipc::Channel> channel;
         {
@@ -913,7 +915,6 @@ private:
         if (!channel || !channel->writeLine(message)) showAlert(context);
     }
 
-    /// Starts the installed companion, or the copy that last ran.
     void openCompanion() {
         std::vector<std::wstring> candidates;
         PWSTR programs = nullptr;
@@ -921,16 +922,39 @@ private:
             candidates.push_back(std::wstring(programs) + L"\\Puffy Companion\\puffy-companion.exe");
         }
         CoTaskMemFree(programs);
-        std::wifstream file(puffy::ipc::dataFolder() + L"\\companion.path");
-        std::wstring last;
+        std::ifstream file(puffy::ipc::dataFolder() + L"\\companion.path");
+        std::string last;
         std::getline(file, last);
-        if (!last.empty()) candidates.push_back(last);
+        if (!last.empty()) candidates.emplace_back(winrt::to_hstring(last));
         for (const auto& path : candidates) {
             if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
             ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             return;
         }
         log("Puffy Companion isn't installed, and hasn't run here");
+    }
+
+    void hear(const std::string& line) {
+        JsonObject message{nullptr};
+        if (!JsonObject::TryParse(winrt::to_hstring(line), message)) return;
+        const auto type = narrow(message.GetNamedString(L"type", L""));
+        if (type == "state") {
+            {
+                std::lock_guard lock(mutex_);
+                state_ = parseState(message);
+                if (lastFinished_ >= 0 && state_.cleaningsFinished > lastFinished_) cleanedAt_ = GetTickCount64();
+                lastFinished_ = state_.cleaningsFinished;
+            }
+            redraw();
+        } else if (type == "error") {
+            log("companion: " + narrow(message.GetNamedString(L"message", L"")));
+            std::string context;
+            {
+                std::lock_guard lock(mutex_);
+                context = lastContext_;
+            }
+            if (!context.empty()) showAlert(context);
+        }
     }
 
     void followCompanion() {
@@ -953,29 +977,14 @@ private:
                 state_.linked = true;
                 lastFinished_ = -1;
             }
+            sendDevices();
             redraw();
             std::string line;
             while (channel->readLine(line, quit_)) {
-                JsonObject message{nullptr};
-                if (!JsonObject::TryParse(winrt::to_hstring(line), message)) continue;
-                const auto type = narrow(message.GetNamedString(L"type", L""));
-                if (type == "state") {
-                    {
-                        std::lock_guard lock(mutex_);
-                        state_ = parseState(message);
-                        // The first state after connecting only sets the count.
-                        if (lastFinished_ >= 0 && state_.cleaningsFinished > lastFinished_) cleanedAt_ = GetTickCount64();
-                        lastFinished_ = state_.cleaningsFinished;
-                    }
-                    redraw();
-                } else if (type == "error") {
-                    log("companion: " + narrow(message.GetNamedString(L"message", L"")));
-                    std::string context;
-                    {
-                        std::lock_guard lock(mutex_);
-                        context = lastContext_;
-                    }
-                    if (!context.empty()) showAlert(context);
+                try {
+                    hear(line);
+                } catch (const winrt::hresult_error&) {
+                    log("skipped a message from the companion");
                 }
             }
             log("lost the companion");
@@ -987,8 +996,6 @@ private:
             redraw();
         }
     }
-
-    // MARK: Drawing
 
     void redraw() {
         std::vector<std::tuple<std::string, std::string, bool>> changed;
@@ -1049,6 +1056,13 @@ private:
 
     std::mutex mutex_;
     std::map<std::string, Key> keys_;
+    struct Device {
+        std::string name;
+        int type = 0;
+    };
+    std::map<std::string, Device> devices_;
+    std::string streamDeckVersion_;
+    std::string pluginVersion_;
     State state_;
     int lastFinished_ = -1;
     ULONGLONG cleanedAt_ = 0;
@@ -1074,12 +1088,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int port = 0;
     std::string uuid;
     std::string registerEvent;
+    std::string info;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::wstring name = argv[i];
         const std::string value = winrt::to_string(argv[i + 1]);
         if (name == L"-port") port = std::atoi(value.c_str());
         if (name == L"-pluginUUID") uuid = value;
         if (name == L"-registerEvent") registerEvent = value;
+        if (name == L"-info") info = value;
     }
     LocalFree(argv);
     if (port == 0 || uuid.empty() || registerEvent.empty()) {
@@ -1088,6 +1104,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     Plugin plugin;
+    plugin.readInfo(info);
     if (!plugin.socket.connect(port)) {
         log("couldn't connect to Stream Deck on port " + std::to_string(port));
         return 1;

@@ -18,10 +18,10 @@ public:
         readOnly,
         notConnected,
         timedOut,
-        /// Error code from the device, e.g. for a path its firmware lacks.
+        // Error code from the device, e.g. for a path its firmware lacks.
         status,
         unreadableValue,
-        /// Dropped from the queue by an urgent command.
+        // Dropped from the queue by an urgent command.
         superseded,
     };
 
@@ -32,11 +32,9 @@ public:
     std::string detail;
 };
 
-/// Sends one request at a time. Port of PuffyKit's LoraxClient.swift.
-///
-/// Calls block until the reply arrives. Any thread may call; requests are taken in order,
-/// except that urgent ones go first and cancel everything else that's waiting, so a stop
-/// never queues behind other traffic and nothing runs after it.
+// Sends one request at a time and blocks until the reply arrives. Safe from any thread.
+// Urgent requests go first and cancel everything else that's waiting, so a stop never queues
+// behind other traffic and nothing runs after it.
 class LoraxClient {
 public:
     explicit LoraxClient(
@@ -46,7 +44,6 @@ public:
     LoraxClient(const LoraxClient&) = delete;
     LoraxClient& operator=(const LoraxClient&) = delete;
 
-    /// Opens the link and unlocks the device.
     void connect();
     void disconnect();
     bool isConnected();
@@ -59,7 +56,7 @@ public:
         return std::move(*value);
     }
 
-    /// Nil when the firmware doesn't have the value or stores it differently.
+    // Empty when the firmware doesn't have the value or stores it differently.
     template <class T>
     std::optional<T> readIfAvailable(const Field<T>& field) {
         try {
@@ -78,7 +75,6 @@ public:
         request(lorax::Opcode::writeShort, lorax::writePayload(field.path, field.encode(value)), urgent);
     }
 
-    /// Values longer than one packet, read in parts.
     std::optional<Bytes> readAllIfAvailable(const Field<Bytes>& field, size_t longest = 1024);
     void writeAll(const Field<Bytes>& field, const Bytes& value);
 

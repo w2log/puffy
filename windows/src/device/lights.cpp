@@ -12,7 +12,6 @@ namespace {
 constexpr int entries = 32;
 constexpr uint32_t unit = 4096;
 constexpr uint32_t unlit = 16 * unit;
-/// What Puffco uses for lights that don't move.
 constexpr uint8_t stillSpeed = 64;
 const LightColor black{0, 0, 0};
 
@@ -43,7 +42,6 @@ std::vector<uint32_t> integers(const Cbor& array) {
     return out;
 }
 
-/// The lamp's "param" map, or nil.
 const Cbor* lampParam(const std::optional<Cbor>& decoded, std::string* name) {
     if (!decoded) return nullptr;
     const auto* lamp = decoded->find("lamp");
@@ -55,8 +53,6 @@ const Cbor* lampParam(const std::optional<Cbor>& decoded, std::string* name) {
 }
 
 }  // namespace
-
-// MARK: Layout
 
 LightLayout lightLayout(std::optional<uint32_t> modelCode) {
     static const std::set<uint32_t> later = {1, 2, 4, 12, 13, 15, 17, 19, 22, 23, 25, 26, 71, 72, 74};
@@ -104,8 +100,6 @@ std::vector<LightColor> colorsFromList(const Bytes& stored) {
     for (size_t i = 0; i + 3 < stored.size(); i += 4) colors.push_back({stored[i], stored[i + 1], stored[i + 2]});
     return colors;
 }
-
-// MARK: Zones
 
 namespace {
 LightColor plain(LightColor color) { return {color.red, color.green, color.blue}; }
@@ -184,8 +178,6 @@ std::optional<ProfileLight> ProfileLight::fromTable(
     return light;
 }
 
-// MARK: Short format
-
 Bytes ProfileLight::singleColor() const {
     LightColor color = main();
     color.animation = animation;
@@ -224,8 +216,6 @@ std::optional<ProfileLight> ProfileLight::fromPointer(
         puffy::animation(pointer[2]).value_or(LightColor::Animation::unchanged));
 }
 
-// MARK: Lamp format
-
 Bytes ProfileLight::lamp() const {
     Bytes colors;
     for (const auto& color : entryColors()) colors.insert(colors.end(), {color.red, color.green, color.blue});
@@ -254,8 +244,6 @@ std::optional<ProfileLight> ProfileLight::fromLamp(LightLayout layout, const Byt
     return fromTable(layout, colors, integers(*offsets), effect);
 }
 
-// MARK: Patterns
-
 std::optional<LightPattern> LightPattern::make(
     std::vector<LightColor> colors, std::vector<double> offsets, uint8_t speed, LightColor::Animation effect, Lock lock) {
     if (colors.empty() || offsets.size() < ledCount) return std::nullopt;
@@ -283,7 +271,6 @@ LightPattern LightPattern::resampled(size_t count) const {
     for (size_t i = 0; i < count; ++i) next.push_back(colorAt(static_cast<double>(i) / scale));
     std::vector<double> nextOffsets;
     for (const double offset : offsets) nextOffsets.push_back(offset * scale);
-    // Locked to the effect, the length doesn't matter.
     const auto nextSpeed = lock.steps > 0 ? speed : static_cast<uint8_t>(std::min(255.0, std::round(speed * scale)));
     return LightPattern{std::move(next), std::move(nextOffsets), nextSpeed, effect, lock};
 }
@@ -368,8 +355,6 @@ std::optional<LightPattern> LightPattern::fromLamp(const Bytes& lamp) {
     if (const auto length = byteValue(*param, "colorLen"); length && colors.size() > *length) colors.resize(*length);
     return fromTable(std::move(colors), integers(*offsets), *speed, byteValue(*param, "anim").value_or(1), *steps, *turns);
 }
-
-// MARK: Stored
 
 std::optional<ProfileLight> StoredLight::light(LightLayout layout) const {
     const auto kind = format();

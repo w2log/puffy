@@ -43,7 +43,6 @@ std::string upper(std::string text) {
 struct ActionInfo {
     const char* uuid;
     const char* name;
-    /// JSON for the action's settings.
     std::string settings;
 };
 
@@ -202,7 +201,6 @@ Layout suggested(const Device& d) {
         at(3, 1) = Slot::clean;
         if (d.columns >= 5) at(4, 0) = Slot::battery;
     } else {
-        // Mini: the controls first, then as many profiles as fit.
         for (int i = 0; i < std::min(3, d.columns); ++i) at(i, 0) = controls[i];
         for (int i = 0; i < std::min(4, d.columns) && d.rows > 1; ++i) at(i, 1) = profiles[i];
     }

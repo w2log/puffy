@@ -1,5 +1,3 @@
-// Port of the cleaning part of PuffyKitTests/CareTests.swift.
-
 #include "check.h"
 #include "device/peak_pro.h"
 #include "protocol/peak_fields.h"
@@ -23,7 +21,6 @@ void waitFor(PeakPro& peak, const char* what, Predicate done, std::chrono::milli
     throw check::Failure(std::string("timed out waiting until ") + what);
 }
 
-/// The demo's fourth profile is Max, 550 °F for 30 s.
 void checkRestored(SimulatedPeak& device) {
     CHECK_NEAR(*device.value(fields::profileTemperature(3)), temperature::celsius(550), 0.05);
     CHECK_NEAR(*device.value(fields::profileTime(3)), 30, 0.05);
@@ -56,7 +53,7 @@ TEST(cleaningStaysLowAndRestoresTheProfile) {
     CHECK(device.value(fields::selectedProfile) == selectedBefore);
 }
 
-/// Firmware that won't go below 400 °F, not even during the session.
+// Firmware that won't go below 400 °F, not even during the session.
 TEST(cleaningStopsWhenTheDeviceHeatsMore) {
     SimulatedPeak device(2);
     device.setMinimumTarget(204);
@@ -83,7 +80,6 @@ TEST(cleaningTemperatureIsClamped) {
     checkRestored(device);
 }
 
-/// A crash mid-cleaning leaves the backup on disk. The next connection puts the profile back.
 TEST(backupSurvivesACrash) {
     const auto folder = scratchFolder("crash");
     SimulatedPeak device(20);
@@ -94,11 +90,9 @@ TEST(backupSurvivesACrash) {
         peak.startCleaning(325);
         CHECK(std::filesystem::exists(folder));
         CHECK(!std::filesystem::is_empty(folder));
-        // Gone without ending the cleaning, as if the app was killed.
         device.dropConnection();
     }
     CHECK_NEAR(*device.value(fields::profileTemperature(3)), temperature::celsius(325), 0.05);
-    // The device finishes on its own.
     SimulatedPeak& same = device;
     PeakPro again(same);
     again.setBackupFolder(folder);
@@ -109,7 +103,7 @@ TEST(backupSurvivesACrash) {
     CHECK(std::filesystem::is_empty(folder));
 }
 
-/// A change made elsewhere since, like in Puffco's app, wins over the backup.
+// A change made elsewhere since, like in Puffco's app, wins over the backup.
 TEST(restoreKeepsNewerChanges) {
     SimulatedPeak device(1);
     PeakPro peak(device);

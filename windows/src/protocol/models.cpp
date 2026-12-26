@@ -69,6 +69,10 @@ ChargeState chargeState(uint8_t code) {
                                                                    : ChargeState::unknown;
 }
 
+ChargeSource chargeSource(uint8_t code) {
+    return code <= static_cast<uint8_t>(ChargeSource::none) ? static_cast<ChargeSource>(code) : ChargeSource::unknown;
+}
+
 std::optional<LightColor::Animation> animation(uint8_t code) {
     switch (code) {
     case 0: case 1: case 5: case 6: case 7: case 21: return static_cast<LightColor::Animation>(code);

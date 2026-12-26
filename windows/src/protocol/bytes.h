@@ -22,7 +22,6 @@ Bytes littleEndian(T value) {
     return out;
 }
 
-/// Nil when there are too few bytes. Extra bytes are ignored.
 template <class T>
 std::optional<T> readLittleEndian(const Bytes& data) {
     static_assert(std::is_integral_v<T>);

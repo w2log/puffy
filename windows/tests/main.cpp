@@ -3,7 +3,7 @@
 #include <cstdio>
 
 int main() {
-    // Each line shows up as it happens, so a test that hangs is easy to spot.
+    // Unbuffered, so a test that hangs is easy to spot.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     int failed = 0;
     for (const auto& test : check::registry()) {

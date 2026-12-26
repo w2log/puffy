@@ -2,10 +2,10 @@
 
 #include "protocol/bytes.h"
 
-/// Framing for Lorax, the Peak Pro's request/reply protocol. Port of PuffyKit's Lorax.swift.
-///
-/// Request: sequence (u16 LE), opcode (u8), payload
-/// Reply: sequence (u16 LE), status (u8, 0 = OK), data
+// Lorax, the Peak Pro's request/reply protocol.
+//
+// Request: sequence (u16 LE), opcode (u8), payload
+// Reply: sequence (u16 LE), status (u8, 0 = OK), data
 namespace puffy::lorax {
 
 enum class Opcode : uint8_t {
@@ -23,7 +23,6 @@ struct Reply {
     bool operator==(const Reply&) const = default;
 };
 
-/// Replace the whole value.
 inline constexpr uint8_t truncate = 0x04;
 
 Bytes frame(uint16_t sequence, Opcode opcode, const Bytes& payload = {});
@@ -32,10 +31,9 @@ std::optional<Reply> parseReply(const Bytes& bytes);
 
 Bytes readPayload(std::string_view path, uint16_t maxLength, uint16_t offset = 0);
 
-/// For long values, only the first part may replace what's there.
+// For long values, only the first part may replace what's there.
 Bytes writePayload(std::string_view path, const Bytes& value, uint16_t offset = 0, bool replacing = true);
 
-/// Answers the device's 16-byte challenge.
 Bytes unlockToken(const Bytes& seed);
 
 Bytes sha256(const Bytes& data);

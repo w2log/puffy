@@ -1,5 +1,3 @@
-// The companion's side of the Stream Deck link: the state it sends, and the pipe itself.
-
 #include "check.h"
 #include "ipc/pipe.h"
 #include "plugin_link.h"
@@ -82,7 +80,7 @@ TEST(pluginSeesNoProfilesWhenDisconnected) {
     CHECK(!o.GetNamedBoolean(L"canStart"));
 }
 
-/// Never the companion's own pipe: a companion that's running would answer instead.
+// Not the companion's own pipe: a running companion would answer instead.
 std::wstring testPipe() { return ipc::pipeName() + L"-test-" + std::to_wstring(GetCurrentProcessId()); }
 
 TEST(pipeCarriesLinesBothWays) {
@@ -103,14 +101,12 @@ TEST(pipeCarriesLinesBothWays) {
     CHECK(server->readLine(line, cancel));
     CHECK(line == "{\"type\":\"stop\"}");
 
-    // Two lines in one write still arrive as two.
     CHECK(server->writeLine("one\ntwo"));
     CHECK(client->readLine(line, cancel));
     CHECK(line == "one");
     CHECK(client->readLine(line, cancel));
     CHECK(line == "two");
 
-    // A closed companion ends the plugin's read.
     server.reset();
     CHECK(!client->readLine(line, cancel));
     CloseHandle(cancel);

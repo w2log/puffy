@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include "device/lights.h"
 #include "protocol/models.h"
 #include "transport/lorax_client.h"
@@ -9,8 +11,7 @@
 #include <map>
 #include <thread>
 
-/// Controls one Peak Pro. All safety rules are enforced here. Port of PuffyKit's PeakPro.swift,
-/// without heat curves and light editing for now.
+// Controls one Peak Pro. All safety rules are enforced here.
 namespace puffy {
 
 class PeakError : public std::runtime_error {
@@ -31,7 +32,6 @@ public:
         invalidSlot,
         stopped,
         stopNotConfirmed,
-        /// The write was accepted but reads back differently.
         notSaved,
         invalidChargeLimit,
         boostLimit,
@@ -40,6 +40,7 @@ public:
         notDuringCleaning,
         backupFailed,
         cleaningOutOfRange,
+        invalidVapor,
     };
 
     explicit PeakError(Kind kind);
@@ -51,7 +52,6 @@ inline constexpr float minimumBattery = 12;
 inline constexpr int slots = 4;
 inline constexpr size_t profileNameBytes = 31;
 inline constexpr size_t deviceNameBytes = 29;
-/// For °F conversion and 32-bit float rounding.
 inline constexpr float tolerance = 0.1f;
 
 constexpr bool allowsCelsius(float value) {
@@ -62,12 +62,11 @@ constexpr bool allowsSeconds(float value) {
 }
 constexpr bool isSlot(int slot) { return slot >= 0 && slot < slots; }
 
-// Cleaning warms the empty chamber so residue softens. Same limits as Puffy for iOS.
 inline constexpr float cleaningMinFahrenheit = 300;
 inline constexpr float cleaningMaxFahrenheit = 350;
 inline constexpr float cleaningDefaultFahrenheit = 325;
 inline constexpr float cleaningSeconds = 30;
-/// Cleaning borrows the fourth profile, the same one the web app uses, and puts it back after.
+// Cleaning borrows the fourth profile and puts it back after.
 inline constexpr int borrowedSlot = 3;
 constexpr bool allowsCleaningFahrenheit(float value) {
     return value >= cleaningMinFahrenheit - 0.5f && value <= cleaningMaxFahrenheit + 0.5f;
@@ -75,7 +74,7 @@ constexpr bool allowsCleaningFahrenheit(float value) {
 }  // namespace limits
 
 struct Boost {
-    /// A difference, not a temperature. Stored in °F, unlike everything else on the device.
+    // A difference, stored in °F unlike everything else on the device.
     float fahrenheit = 0;
     float seconds = 0;
 
@@ -89,19 +88,44 @@ struct HeatProfile {
     std::string name;
     float celsius = 0;
     float seconds = 0;
-    /// Nil when the firmware doesn't have it.
     std::optional<Boost> boost;
-    /// The light as stored. Doesn't follow edits.
+    // 0, 0.5, 1 or 1.5. The last one is for the 3DXL chamber.
+    std::optional<float> vapor;
+    // As stored. Doesn't follow edits.
     std::optional<StoredLight> storedLight;
-    /// Nil for anything zones can't represent.
+    // Empty for anything zones can't represent.
     std::optional<ProfileLight> light;
-    /// Set instead of `light` for themes.
     std::optional<LightPattern> pattern;
-    /// The main color of either, for showing.
     std::optional<LightColor> color;
 
     bool operator==(const HeatProfile&) const = default;
 };
+
+inline bool isVaporLevel(float value) {
+    for (float level : {0.f, 0.5f, 1.f, 1.5f}) {
+        if (std::abs(value - level) < 0.01f) return true;
+    }
+    return false;
+}
+
+// A heat profile kept off the device, in the form the iPhone app stores.
+struct SavedProfile {
+    std::string id;
+    std::string name;
+    float celsius = 0;
+    float seconds = 0;
+    std::optional<float> vapor;
+    std::optional<Boost> boost;
+    std::optional<StoredLight> light;
+
+    bool operator==(const SavedProfile&) const = default;
+
+    std::optional<PeakError::Kind> problem() const;
+
+    static SavedProfile copying(const HeatProfile& profile);
+};
+
+std::string newProfileId();
 
 struct PeakInfo {
     std::string name;
@@ -115,14 +139,11 @@ struct PeakInfo {
     bool operator==(const PeakInfo&) const = default;
 };
 
-/// Nil means the firmware didn't report it.
 struct PeakSettings {
     std::optional<bool> stealth;
-    /// 0 to 1.
     std::optional<float> brightness;
     std::optional<bool> lanternOn;
     std::optional<LightColor> lanternColor;
-    /// Nil when ready mode is off.
     std::optional<int> readySlot;
 
     bool operator==(const PeakSettings&) const = default;
@@ -140,24 +161,20 @@ struct PeakSnapshot {
     std::optional<float> total;
     std::optional<float> battery;
     ChargeState charge = ChargeState::unknown;
-    /// In percent, nil when there's no limit below 100%.
+    ChargeSource chargeSource = ChargeSource::unknown;
     std::optional<float> chargeLimit;
-    /// Seconds, only while charging.
+    bool canLimitCharge = false;
     std::optional<float> timeToFull;
-    /// The device's own estimate.
     std::optional<int> sessionsLeft;
     std::optional<int> selectedSlot;
     std::vector<HeatProfile> profiles;
     PeakInfo info;
     PeakSettings settings;
     Fault fault = Fault::none;
-    /// The last stop was never confirmed, so the bowl may still be heating.
+    // The last stop was never confirmed, so the bowl may still be heating.
     bool stopUnconfirmed = false;
-    /// The running session is a cleaning, at this temperature.
     std::optional<float> cleaningCelsius;
-    /// A profile is lent to cleaning and not yet put back.
     bool hasBorrowedProfile = false;
-    /// Counts cleanings that ran their full time, so a window can say so once.
     int cleaningsFinished = 0;
 
     bool operator==(const PeakSnapshot&) const = default;
@@ -169,7 +186,7 @@ class PeakPro {
 public:
     using Observer = std::function<void(const PeakSnapshot&)>;
 
-    /// `readOnly` blocks every write, including our own safety stops.
+    // `readOnly` blocks every write, including our own safety stops.
     explicit PeakPro(
         Link& link, bool readOnly = false, std::chrono::milliseconds timeout = std::chrono::seconds(2));
     ~PeakPro();
@@ -177,43 +194,44 @@ public:
     PeakPro(const PeakPro&) = delete;
     PeakPro& operator=(const PeakPro&) = delete;
 
-    /// Called on any thread after every change. Don't call back into PeakPro from it.
+    // Called on any thread after every change. Don't call back into PeakPro from it.
     void setObserver(Observer observer);
     PeakSnapshot snapshot() const;
 
-    // All of these block until the device has answered.
+    // Everything below blocks until the device has answered.
 
     void connect();
-    /// A running session continues until the device's own timer ends.
+    // A running session continues until the device's own timer ends.
     void disconnect();
 
     void start(int slot);
-    /// Warms the empty chamber for 30 s at 300–350 °F. Borrows profile 4 and restores it after,
-    /// even after a crash: the backup is kept in `setBackupFolder`.
+    // 30 s at 300-350 °F, for an empty chamber. Borrows profile 4 and restores it after, even after a
+    // crash if there's a backup folder.
     void startCleaning(float fahrenheit);
-    /// Without a folder, backups only last as long as this object.
     void setBackupFolder(std::filesystem::path folder);
-    /// Returns once the device reports twice in a row that it isn't heating.
+    // Returns once the device reports twice in a row that it isn't heating.
     void stop();
     void addHeat(float celsius);
-    /// Only while active. During preheat the timer means something else.
+    // Only while active. During preheat the timer means something else.
     void addTime(float seconds);
 
     void select(int slot);
-    /// Only writes what changed. Profiles are in flash.
+    // Only writes what changed: profiles are in flash.
     void saveProfile(int slot, const std::string& name, float celsius, float seconds);
-    /// In whichever format the device already uses for that profile.
+    void saveProfile(int slot, const std::string& name, float celsius, float seconds, std::optional<Boost> boost,
+                     std::optional<float> vapor);
+    SavedProfile savedProfile(int slot);
     void setProfileLight(int slot, const ProfileLight& light);
+    void replaceProfile(int slot, const SavedProfile& saved);
     LightLayout lightLayout() const { return lightLayout_; }
+
+    // Refused while heating, like profile edits.
 
     void setChargeLimit(float percent);
     void setStealth(bool on);
-    /// The device accepts 0.15 to 1.
     void setBrightness(float level);
-    /// Stays on for up to two hours. Keeps the current color unless given one.
     void lanternOn(std::optional<LightColor> color = std::nullopt);
     void lanternOff();
-    /// Nil turns ready mode off.
     void setReadyProfile(std::optional<int> slot);
     void rename(const std::string& name);
     void sleep();
@@ -222,22 +240,25 @@ private:
     void loadDetails();
     void readSettings();
     void readBattery();
+    void readBatteryQuickly();
     HeatProfile readProfile(int slot);
     std::optional<StoredLight> readLight(int slot);
     void writeLightValue(int slot, const Bytes& value, LightFormat format);
+    void writeStoredLight(int slot, const StoredLight& light);
+    bool hasLight(const HeatProfile& profile, const StoredLight& light, int slot) const;
     HeatProfile reload(int slot);
     PeakState readState(bool urgent = false);
     void requireNotHeating();
+    void requireIdle();
     void checkReady();
     void begin(int slot, int stops);
 
     void startPolling();
     void stopPolling();
-    /// The delay until the next poll, or nil once disconnected.
+    // The delay until the next poll, or empty once disconnected.
     std::optional<std::chrono::milliseconds> poll();
     void stopForFault(PeakSnapshot::Fault fault);
 
-    // Cleaning, in cleaning.cpp
     struct Backup {
         int slot = limits::borrowedSlot;
         Bytes temperature;
@@ -283,13 +304,14 @@ private:
     using Clock = std::chrono::steady_clock;
     std::atomic<Clock::rep> lastReading_{0};
     std::atomic<Clock::rep> lastSlowPoll_{0};
+    std::atomic<Clock::rep> lastBatteryPoll_{0};
     std::atomic<int> failedPolls_{0};
     std::atomic<bool> isStarting_{false};
-    /// Lets a start in progress notice that it was cancelled.
+    // Lets a start in progress notice that it was cancelled.
     std::atomic<int> stopCount_{0};
-    /// Lets a background refresh notice that its values are outdated.
+    // Lets a background refresh notice that its values are outdated.
     std::atomic<int> settingsChanges_{0};
-    /// Some firmware replaces added time instead of adding to it.
+    // Some firmware replaces added time instead of adding to it.
     std::atomic<bool> replacesAddedTime_{false};
 
     std::mutex cleaningMutex_;

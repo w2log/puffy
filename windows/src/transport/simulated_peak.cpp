@@ -31,6 +31,7 @@ SimulatedPeak::SimulatedPeak(double speed) : speed_(speed), lastStep_(std::chron
     put(fields::sessionsLeft, 24.0f);
     put(fields::chargeState, static_cast<uint8_t>(ChargeState::charging));
     put(fields::timeToFull, 1500.0f);
+    put(fields::chargeSource, static_cast<uint8_t>(ChargeSource::wireless));
     put(fields::selectedProfile, int8_t{1});
     put(fields::readyProfile, -1.0f);
     put(fields::stealth, uint8_t{0});
@@ -51,10 +52,9 @@ SimulatedPeak::SimulatedPeak(double speed) : speed_(speed), lastStep_(std::chron
         put(fields::profileLight(slot), color.wire());
         put(fields::profileBoostHeat(slot), 10.0f);
         put(fields::profileBoostTime(slot), 15.0f);
+        put(fields::profileVapor(slot), 0.0f);
     }
 }
-
-// MARK: Link
 
 void SimulatedPeak::open(ReplyHandler onReply, DropHandler onDrop) {
     std::lock_guard lock(mutex_);
@@ -84,8 +84,6 @@ void SimulatedPeak::send(const Bytes& frame) {
     }
     reply(out);
 }
-
-// MARK: Test controls
 
 void SimulatedPeak::setIgnoresStop(bool on) {
     std::lock_guard lock(mutex_);
@@ -129,8 +127,6 @@ void SimulatedPeak::dropConnection() {
     }
     if (drop) drop();
 }
-
-// MARK: Requests
 
 template <class T>
 std::optional<T> SimulatedPeak::stored(const Field<T>& field) const {
@@ -257,8 +253,6 @@ void SimulatedPeak::perform(ModeCommand command) {
     }
 }
 
-// MARK: Time
-
 void SimulatedPeak::enter(PeakState next, float seconds) {
     state_ = next;
     elapsed_ = 0;
@@ -293,6 +287,10 @@ void SimulatedPeak::move(float seconds) {
     case PeakState::preheating: {
         const int slot = stored(fields::selectedProfile).value_or(0);
         values_[fields::totalDabs.path] = fields::totalDabs.encode(stored(fields::totalDabs).value_or(0) + 1);
+        if (stored(fields::chargeState) == static_cast<uint8_t>(ChargeState::notCharging)) {
+            const float level = std::max(0.0f, stored(fields::battery).value_or(0) - 4);
+            values_[fields::battery.path] = fields::battery.encode(level);
+        }
         enter(PeakState::active, stored(fields::profileTime(slot)).value_or(30));
         break;
     }

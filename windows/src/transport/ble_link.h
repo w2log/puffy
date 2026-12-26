@@ -6,10 +6,7 @@
 #include <memory>
 #include <stdexcept>
 
-/// Bluetooth LE for the Peak Pro on Windows. Port of PuffyKit's Bluetooth.swift.
-///
-/// Calls block, so make them from a worker thread in a multithreaded apartment,
-/// never from the UI thread.
+// Calls block. Make them from a worker thread in a multithreaded apartment, never the UI thread.
 namespace puffy {
 
 class BluetoothError : public std::runtime_error {
@@ -36,7 +33,7 @@ struct DiscoveredPeak {
     int16_t rssi = 0;
 };
 
-/// Looks for nearby Peak Pros. A Peak that's already connected doesn't advertise.
+// Includes Peaks that Windows has paired or connected, with an RSSI of 0, since those don't advertise.
 std::vector<DiscoveredPeak> scanForPeaks(std::chrono::milliseconds duration);
 
 std::string formatAddress(uint64_t address);

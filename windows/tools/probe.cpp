@@ -1,4 +1,4 @@
-// puffy-probe: tries the protocol port against a real Peak Pro. It only reads, it never heats.
+// Tries the protocol against a real Peak Pro. It never heats and never writes.
 //
 //   puffy-probe scan [seconds]
 //   puffy-probe info <address>

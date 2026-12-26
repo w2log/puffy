@@ -3,6 +3,7 @@
 #include "transport/lorax_client.h"
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <thread>
 
@@ -11,14 +12,13 @@ using namespace std::chrono_literals;
 
 namespace {
 
-/// Answers like a Peak Pro: unlock, then reads and writes by path.
 class FakePeak : public Link {
 public:
     std::map<std::string, Bytes> values;
-    /// Values that only take whole writes and can't be replaced.
     std::map<std::string, size_t> fixedSizes;
     bool unlocked = false;
     std::atomic<bool> silent = false;
+    std::function<void()> onSend;
     int sends = 0;
     Bytes seed = Bytes{9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6};
 
@@ -30,6 +30,7 @@ public:
 
     void send(const Bytes& frame) override {
         ++sends;
+        if (onSend) onSend();
         if (silent) return;
         const uint16_t sequence = static_cast<uint16_t>(frame[0] | frame[1] << 8);
         const auto opcode = static_cast<lorax::Opcode>(frame[2]);
@@ -101,6 +102,26 @@ TEST(connectUnlocks) {
     CHECK(peak.unlocked);
     CHECK(client.isConnected());
     CHECK(client.maxPayload() == 241);
+}
+
+TEST(failedSendFreesTheTurn) {
+    FakePeak peak;
+    LoraxClient client(peak);
+    client.connect();
+    peak.onSend = [] { throw std::runtime_error("radio off"); };
+    CHECK_THROWS(LoraxError, client.read(fields::state), is(LoraxError::Kind::notConnected));
+    // Not a std::exception, like the errors of the Windows Runtime.
+    peak.onSend = [] { throw 1; };
+    bool threw = false;
+    try {
+        client.read(fields::state);
+    } catch (int) {
+        threw = true;
+    }
+    CHECK(threw);
+    peak.onSend = nullptr;
+    peak.values[fields::state.path] = {6};
+    CHECK(client.readIfAvailable(fields::state).has_value());
 }
 
 TEST(wrongTokenIsRefused) {

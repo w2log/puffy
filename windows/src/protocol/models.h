@@ -2,7 +2,6 @@
 
 #include "protocol/bytes.h"
 
-/// Device values. Port of PuffyKit's Models.swift and Limits.swift.
 namespace puffy {
 
 enum class PeakState : uint8_t {
@@ -38,6 +37,10 @@ enum class ChargeState : uint8_t { charging, toppingUp, full, pausedForTemperatu
 
 ChargeState chargeState(uint8_t code);
 
+enum class ChargeSource : uint8_t { usb, wireless, powerDock, none, unknown = 255 };
+
+ChargeSource chargeSource(uint8_t code);
+
 struct LightColor {
     enum class Animation : uint8_t {
         unchanged = 0,
@@ -55,19 +58,17 @@ struct LightColor {
 
     bool operator==(const LightColor&) const = default;
 
-    /// Byte 3 is the kind, 0 means plain RGB.
     static std::optional<LightColor> fromWire(const Bytes& wire);
     Bytes wire() const;
 
-    /// Mixes in white until it's readable. Pure LED blue is too dark on black.
+    // Mixes in white until it's readable: pure LED blue is too dark on black.
     LightColor readableOnBlack() const;
-    /// WCAG relative luminance.
     double luminance() const;
 };
 
 std::optional<LightColor::Animation> animation(uint8_t code);
 
-/// The firmware version as Puffco writes it, e.g. "AW" for 39. Empty for 0.
+// As Puffco writes it, e.g. "AW" for 39. Empty for 0.
 std::string firmwareLetters(uint32_t version);
 
 namespace temperature {
@@ -75,13 +76,11 @@ constexpr float celsius(float fahrenheit) { return (fahrenheit - 32) * 5 / 9; }
 constexpr float fahrenheit(float celsius) { return celsius * 9 / 5 + 32; }
 }  // namespace temperature
 
-/// Safety limits. Everything that heats must check them.
 namespace limits {
 inline constexpr float minCelsius = temperature::celsius(400);
 inline constexpr float maxCelsius = temperature::celsius(590);
 inline constexpr float minSeconds = 15;
 inline constexpr float maxSeconds = 120;
-/// Any session ends when the bowl gets this hot.
 inline constexpr float cutoffCelsius = temperature::celsius(600);
 }  // namespace limits
 
