@@ -1,6 +1,7 @@
 // The UI thread never talks to the device. Commands go to a worker thread, except Stop, which
 // runs at once on its own thread and jumps the request queue.
 
+#include "config/config.h"
 #include "deck/layout.h"
 #include "device/battery_learner.h"
 #include "device/peak_pro.h"
@@ -11,6 +12,8 @@
 #include "transfer/battery_file.h"
 #include "transport/ble_link.h"
 #include "transport/simulated_peak.h"
+#include "updater.h"
+#include "version.h"
 
 #include <windows.h>
 // GDI+ wants min and max, which NOMINMAX hides.
@@ -51,6 +54,7 @@ constexpr UINT WM_APP_REFRESH = WM_APP + 1;
 constexpr UINT WM_APP_TRAY = WM_APP + 2;
 constexpr UINT WM_APP_CLEANED = WM_APP + 3;
 constexpr UINT WM_APP_SAVED = WM_APP + 4;
+constexpr UINT_PTR watchTimer = 1;
 constexpr int windowWidth = 400;
 constexpr int windowHeight = 700;
 
@@ -93,6 +97,9 @@ struct Saved {
     bool deckSetupDone = false;
     bool trayHintShown = false;
     float cleaningFahrenheit = limits::cleaningDefaultFahrenheit;
+    // The last update Puffy tried to install, and the last one it told about.
+    std::string updateTried;
+    std::string updateSeen;
 };
 
 Saved loadSettings() {
@@ -104,6 +111,8 @@ Saved loadSettings() {
         if (line == "demo=1") saved.demo = true;
         if (line == "deckSetup=1") saved.deckSetupDone = true;
         if (line == "trayHint=1") saved.trayHintShown = true;
+        if (line.rfind("updateTried=", 0) == 0) saved.updateTried = line.substr(12);
+        if (line.rfind("updateSeen=", 0) == 0) saved.updateSeen = line.substr(11);
         if (line.rfind("cleaning=", 0) == 0) {
             const float value = std::strtof(line.c_str() + 9, nullptr);
             if (limits::allowsCleaningFahrenheit(value)) saved.cleaningFahrenheit = value;
@@ -120,6 +129,8 @@ void storeSettings(const Saved& saved) {
     if (saved.demo) file << "demo=1\n";
     if (saved.deckSetupDone) file << "deckSetup=1\n";
     if (saved.trayHintShown) file << "trayHint=1\n";
+    if (!saved.updateTried.empty()) file << "updateTried=" << saved.updateTried << "\n";
+    if (!saved.updateSeen.empty()) file << "updateSeen=" << saved.updateSeen << "\n";
     file << "cleaning=" << static_cast<int>(saved.cleaningFahrenheit) << "\n";
 }
 
@@ -152,6 +163,11 @@ struct Session {
 };
 
 PluginLink pluginLink;
+Updater updater;
+
+// When someone last used Puffy or the Peak, from GetTickCount64. An update waits for a quiet moment.
+std::atomic<ULONGLONG> lastActivity{0};
+void noteActivity() { lastActivity = GetTickCount64(); }
 
 class App {
 public:
@@ -169,6 +185,18 @@ public:
         } else if (saved.address) {
             useDevice(*saved.address, "");
         }
+    }
+
+    void configure(const config::Config& wanted) {
+        {
+            std::lock_guard lock(mutex_);
+            config_ = wanted;
+        }
+        if (const auto session = current()) session->peak->setPolling(wanted.polling);
+    }
+
+    void noteUse() {
+        if (const auto session = current()) session->peak->noteUse();
     }
 
     void end() {
@@ -198,7 +226,7 @@ public:
         refresh();
         enqueue([this] {
             try {
-                auto found = scanForPeaks(6s);
+                auto found = scanForPeaks(config().scan);
                 std::lock_guard lock(mutex_);
                 found_ = std::move(found);
                 status_ = found_.empty() ? L"No Peak Pro found. Press its button and try again." : L"";
@@ -345,8 +373,10 @@ public:
         enqueue([this, command, success, done] {
             const auto session = current();
             if (!session) return;
+            noteActivity();
             setBusy(true);
             try {
+                session->peak->noteUse();
                 command(*session->peak);
                 setStatus(success);
                 if (done) done();
@@ -417,6 +447,11 @@ private:
         return session_ && session_->peak ? session_ : nullptr;
     }
 
+    config::Config config() {
+        std::lock_guard lock(mutex_);
+        return config_;
+    }
+
     void replaceSession(std::function<std::shared_ptr<Session>()> make, const std::string& label) {
         std::shared_ptr<Session> old;
         {
@@ -432,6 +467,7 @@ private:
             if (old && old->peak) old->peak->disconnect();
             auto session = make();
             session->peak = std::make_unique<PeakPro>(*session->link);
+            session->peak->setPolling(config().polling);
             // Cleaning backs up profile 4 here, so a crash can't lose it.
             session->peak->setBackupFolder(std::filesystem::path(ipc::dataFolder()) / L"backups");
             session->peak->setObserver([this](const PeakSnapshot& device) {
@@ -460,6 +496,8 @@ private:
                 std::lock_guard lock(mutex_);
                 session_ = session;
             }
+            // In case the config file changed just before.
+            session->peak->setPolling(config().polling);
             connectIfWanted();
         });
         refresh();
@@ -493,9 +531,10 @@ private:
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         while (true) {
             std::function<void()> job;
+            const auto pause = config().reconnect;
             {
                 std::unique_lock lock(queueMutex_);
-                queueChanged_.wait_for(lock, 3s, [this] { return quit_ || !queue_.empty(); });
+                queueChanged_.wait_for(lock, pause, [this] { return quit_ || !queue_.empty(); });
                 if (quit_) return;
                 if (!queue_.empty()) {
                     job = std::move(queue_.front());
@@ -562,6 +601,7 @@ private:
     std::shared_ptr<Session> session_;
     PeakSnapshot snapshot_;
     std::wstring status_;
+    config::Config config_;
     std::vector<DiscoveredPeak> found_;
     bool scanning_ = false;
     bool wanted_ = false;
@@ -804,7 +844,7 @@ void installPlugin() {
 
 bool cleaningDoneNote = false;
 
-enum class Page { main, deck, setup, cleaning, profiles, editProfile, settings };
+enum class Page { main, deck, setup, cleaning, profiles, editProfile, settings, puffy };
 Page page = Page::main;
 Page builderReturn = Page::main;
 
@@ -1018,6 +1058,7 @@ void paintCleaning(Painter& p, std::vector<Hit>& next);
 void paintProfiles(Painter& p, std::vector<Hit>& next);
 void paintEditor(Painter& p, std::vector<Hit>& next);
 void paintSettings(Painter& p, std::vector<Hit>& next);
+void paintPuffy(Painter& p, std::vector<Hit>& next);
 enum class NumberField : int;
 void openEditor(int slot);
 void openSavedEditor(const std::string& id);
@@ -1048,6 +1089,7 @@ void paint(HDC dc, UINT dpi, const RECT& client) {
         if (page == Page::profiles) paintProfiles(p, next);
         if (page == Page::editProfile) paintEditor(p, next);
         if (page == Page::settings) paintSettings(p, next);
+        if (page == Page::puffy) paintPuffy(p, next);
         hits = std::move(next);
         return;
     }
@@ -2436,8 +2478,11 @@ void paintSettings(Painter& p, std::vector<Hit>& next) {
         app.clearStatus();
     });
     const std::wstring peakName = !connected ? L"" : s.info.name.empty() ? L"Peak Pro" : widen(s.info.name);
-    p.text(connected ? peakName + L" Settings" : std::wstring(L"Settings"), p.rect(72, 14, width - 56, 32), 20, primaryText,
-           DT_LEFT, true);
+    p.text(connected ? peakName + L" Settings" : std::wstring(L"Settings"), p.rect(72, 14, width - 56 - 92, 32), 20,
+           primaryText, DT_LEFT, true);
+    const auto update = updater.view().step;
+    const bool hasUpdate = update == Updater::Step::available || update == Updater::Step::ready;
+    rightLink(p, next, 16, hasUpdate ? L"Update \u203a" : L"Puffy \u203a", [] { page = Page::puffy; });
     if (!connected) {
         hideNameField();
         p.wrapped(L"Connect the Peak Pro to change its settings.", p.rect(16, 62, width, 40), 13, secondaryText, DT_LEFT);
@@ -2534,6 +2579,8 @@ void paintSettings(Painter& p, std::vector<Hit>& next) {
 
 NOTIFYICONDATAW trayIcon{};
 std::wstring trayTip;
+// Clicking the last notification opens the update.
+bool hintIsUpdate = false;
 bool trayHeating = false;
 
 HICON loadIcon(int id, int size) {
@@ -2588,6 +2635,7 @@ void updateTrayIcon() {
 }
 
 void showTrayHint(const wchar_t* title, const wchar_t* text) {
+    hintIsUpdate = false;
     trayIcon.uFlags = NIF_INFO;
     wcscpy_s(trayIcon.szInfoTitle, title);
     wcscpy_s(trayIcon.szInfo, text);
@@ -2595,12 +2643,197 @@ void showTrayHint(const wchar_t* title, const wchar_t* text) {
     Shell_NotifyIconW(NIM_MODIFY, &trayIcon);
 }
 
+config::Parsed settingsFile;
+std::optional<std::filesystem::file_time_type> settingsFileTime;
+
+std::filesystem::path configPath() { return std::filesystem::path(ipc::dataFolder()) / L"config.ini"; }
+
+void writeConfigIfMissing() {
+    std::error_code ignored;
+    if (std::filesystem::exists(configPath(), ignored)) return;
+    std::filesystem::create_directories(configPath().parent_path(), ignored);
+    std::ofstream(configPath()) << config::defaultText();
+}
+
+// A copy that runs without being installed can't replace itself, so it only says when there's an update.
+config::Updates updateMode() {
+    const auto mode = settingsFile.config.updates;
+    return mode == config::Updates::automatic && !system::isInstalledCopy() ? config::Updates::notify : mode;
+}
+
+// Reads the config file again if it changed. Returns whether it did.
+bool readConfig(bool always = false) {
+    std::error_code missing;
+    const auto written = std::filesystem::last_write_time(configPath(), missing);
+    const auto time = missing ? std::nullopt : std::optional(written);
+    if (!always && time == settingsFileTime) return false;
+    std::string text;
+    if (time) {
+        std::ifstream file(configPath());
+        // An editor may still be saving it. The next look tries again.
+        if (!file) return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    settingsFileTime = time;
+    settingsFile = config::parse(text);
+    app.configure(settingsFile.config);
+    updater.configure(updateMode(), settingsFile.config.checkEvery);
+    return true;
+}
+
+void editConfig() {
+    writeConfigIfMissing();
+    const auto opened = ShellExecuteW(app.window, L"open", configPath().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(opened) <= 32) {
+        ShellExecuteW(app.window, L"open", L"notepad.exe", (L"\"" + configPath().wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+    }
+}
+
+constexpr ULONGLONG quietBeforeUpdate = 5 * 60 * 1000;
+bool quitting = false;
+bool trayMenuOpen = false;
+// Someone clicked Update now, so it installs as soon as it's downloaded.
+bool installWhenReady = false;
+
+// Installing closes Puffy, so never while the Peak heats or something is on its way to it or the phone.
+bool canInstallUpdate() {
+    const auto v = app.view();
+    const auto& s = v.snapshot;
+    const auto receiving = receiver().view().step;
+    const auto sending = sender().view().step;
+    using Receive = ProfileReceiver::Step;
+    using Send = ProfileSender::Step;
+    return !isHeating(s.state) && !s.cleaningCelsius && !s.stopUnconfirmed && !v.busy &&
+           (receiving == Receive::idle || receiving == Receive::done || receiving == Receive::failed) &&
+           (sending == Send::idle || sending == Send::done || sending == Send::failed);
+}
+
+void installUpdate() {
+    if (quitting || !canInstallUpdate()) return;
+    const auto version = updater.view().version;
+    const auto setup = updater.verifiedSetup();
+    if (setup.empty()) return;
+    // If it fails, this Puffy starts again and doesn't try the same version by itself.
+    changeSettings([&](Saved& saved) { saved.updateTried = version; });
+    std::wstring command = L"\"" + setup.wstring() + L"\" --update";
+    if (IsWindowVisible(app.window)) command += L" --show";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(setup.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) return;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    quitting = true;
+    DestroyWindow(app.window);
+}
+
+void updateNow() {
+    const auto v = updater.view();
+    if (!system::isInstalledCopy()) {
+        const auto link = L"https://github.com/w2log/puffy/releases/tag/windows-v" + widen(v.version);
+        ShellExecuteW(app.window, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (v.step == Updater::Step::ready) {
+        installUpdate();
+    } else {
+        installWhenReady = true;
+        updater.download();
+    }
+}
+
+void followUpdates() {
+    const auto v = updater.view();
+    if (v.step == Updater::Step::ready) {
+        if (installWhenReady) {
+            // Only once: if it can't now, the button is still there.
+            installWhenReady = false;
+            installUpdate();
+            return;
+        }
+        const bool isQuiet = !IsWindowVisible(app.window) && !trayMenuOpen && GetTickCount64() - lastActivity >= quietBeforeUpdate;
+        if (isQuiet && updateMode() == config::Updates::automatic && canInstallUpdate() && loadSettings().updateTried != v.version) {
+            installUpdate();
+        }
+    } else if (v.step == Updater::Step::available) {
+        if (installWhenReady && !v.message.empty()) installWhenReady = false;
+        if (installWhenReady || !canInstallUpdate() || updateMode() == config::Updates::off) return;
+        const auto saved = loadSettings();
+        if (saved.updateSeen == v.version || (updateMode() == config::Updates::automatic && saved.updateTried != v.version)) return;
+        changeSettings([&](Saved& s) { s.updateSeen = v.version; });
+        if (IsWindowVisible(app.window) && page == Page::puffy) return;
+        showTrayHint((L"Puffy " + widen(v.version) + L" is available").c_str(), L"Click here to see it, or update later in Settings.");
+        hintIsUpdate = true;
+    } else if (v.step == Updater::Step::failed || v.step == Updater::Step::current) {
+        installWhenReady = false;
+    }
+}
+
+void paintPuffy(Painter& p, std::vector<Hit>& next) {
+    using Step = Updater::Step;
+    const int width = windowWidth - 32;
+    const auto v = updater.view();
+    const auto version = widen(v.version);
+    const bool isInstalled = system::isInstalledCopy();
+    const auto mode = settingsFile.config.updates;
+
+    backButton(p, next, [] { openSettings(); });
+    p.text(L"Puffy", p.rect(72, 14, width - 56, 32), 20, primaryText, DT_LEFT, true);
+
+    p.text(L"UPDATES", p.rect(20, 62, 200, 20), 12, secondaryText, DT_LEFT, true);
+    std::wstring status = L"Not checked yet";
+    if (v.step == Step::checking) status = L"Checking\u2026";
+    if (v.step == Step::current) status = L"Up to date";
+    if (v.step == Step::available) status = version + L" is available";
+    if (v.step == Step::downloading) status = L"Downloading " + version + L"\u2026";
+    if (v.step == Step::ready) status = version + L" is ready";
+    if (v.step == Step::failed) status = L"Couldn't check";
+    const bool hasUpdate = v.step == Step::available || v.step == Step::ready;
+    int y = infoCard(p, 86, {{L"Puffy Companion", PUFFY_VERSION_WIDE, std::nullopt},
+                             {L"Status", status, hasUpdate ? std::optional(heat) : std::nullopt}}) + 8;
+    if (hasUpdate) {
+        const bool canUpdate = !isInstalled || canInstallUpdate();
+        button(p, next, p.rect(16, y, width, 44), isInstalled ? L"Update and restart Puffy" : L"Open the download page", heat, background,
+               canUpdate, [] { updateNow(); });
+    } else {
+        const bool isWorking = v.step == Step::checking || v.step == Step::downloading;
+        button(p, next, p.rect(16, y, width, 44), L"Check for updates", card, primaryText, !isWorking, [] { updater.check(); });
+    }
+    y += 54;
+    std::wstring note = v.message;
+    if (note.empty() && isInstalled && hasUpdate && !canInstallUpdate()) {
+        note = L"You can update once the Peak Pro has stopped heating and Puffy isn't busy.";
+    }
+    if (note.empty()) {
+        if (mode == config::Updates::off) note = L"Puffy doesn't check by itself.";
+        else if (mode == config::Updates::notify || !isInstalled) note = L"Puffy checks GitHub, and tells you when there's an update.";
+        else note = L"Puffy checks GitHub, and updates itself when you haven't used it for a few minutes. Never while the Peak Pro heats.";
+    }
+    p.wrapped(note, p.rect(20, y, width - 8, 40), 12, secondaryText, DT_LEFT);
+    y += 52;
+
+    p.text(L"CONFIG FILE", p.rect(20, y, 200, 20), 12, secondaryText, DT_LEFT, true);
+    y += 24;
+    button(p, next, p.rect(16, y, width, 44), L"Edit config file", card, primaryText, true, [] { editConfig(); });
+    y += 54;
+    p.wrapped(L"Polling rates, updates, reconnecting and more. Save the file and Puffy uses it right away.",
+              p.rect(20, y, width - 8, 36), 12, secondaryText, DT_LEFT);
+    y += 40;
+    const auto& problems = settingsFile.problems;
+    constexpr size_t shown = 4;
+    for (size_t i = 0; i < std::min(problems.size(), shown); ++i) {
+        p.wrapped(widen(problems[i]), p.rect(20, y, width - 8, 34), 12, stopRed, DT_LEFT);
+        y += 36;
+    }
+    if (problems.size() > shown) {
+        p.text(format(L"And %d more. The defaults are used for these.", static_cast<int>(problems.size() - shown)),
+               p.rect(20, y, width - 8, 18), 12, stopRed);
+    } else if (!problems.empty()) {
+        p.text(L"The default is used instead.", p.rect(20, y, width - 8, 18), 12, secondaryText);
+    }
+}
+
 void showWindow(HWND window) {
     ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(window);
 }
-
-bool quitting = false;
 
 void quit(HWND window) {
     const auto s = app.view().snapshot;
@@ -2616,7 +2849,7 @@ void quit(HWND window) {
 }
 
 void showTrayMenu(HWND window) {
-    enum : UINT { open = 1, stop, startup, quitItem };
+    enum : UINT { open = 1, stop, startup, quitItem, updateItem };
     const auto s = app.view().snapshot;
     const bool heating = s.connection == Connection::connected && isHeating(s.state);
     HMENU menu = CreatePopupMenu();
@@ -2640,18 +2873,28 @@ void showTrayMenu(HWND window) {
     if (heating) AppendMenuW(menu, MF_STRING, stop, L"Stop heating");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (system::startsWithWindows() ? MF_CHECKED : 0), startup, L"Start with Windows");
+    if (const auto v = updater.view(); v.step == Updater::Step::available || v.step == Updater::Step::ready) {
+        AppendMenuW(menu, MF_STRING, updateItem, (L"Update to " + widen(v.version) + L"\u2026").c_str());
+    }
     AppendMenuW(menu, MF_STRING, quitItem, L"Quit Puffy");
     SetMenuDefaultItem(menu, open, FALSE);
     POINT point;
     GetCursorPos(&point);
     // Without this the menu won't close when clicking elsewhere.
     SetForegroundWindow(window);
+    trayMenuOpen = true;
     const UINT chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, 0, window, nullptr);
+    trayMenuOpen = false;
     DestroyMenu(menu);
     switch (chosen) {
     case open: showWindow(window); break;
     case stop: app.stop(); break;
     case startup: system::setStartsWithWindows(!system::startsWithWindows(), system::exePath()); break;
+    case updateItem:
+        page = Page::puffy;
+        InvalidateRect(window, nullptr, FALSE);
+        showWindow(window);
+        break;
     case quitItem: quit(window); break;
     }
 }
@@ -2688,8 +2931,20 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         updateTrayIcon();
         InvalidateRect(window, nullptr, FALSE);
         return 0;
+    case WM_TIMER:
+        if (wParam != watchTimer) break;
+        if (readConfig()) InvalidateRect(window, nullptr, FALSE);
+        if (IsWindowVisible(window) && !IsIconic(window)) app.noteUse();
+        if (IsWindowVisible(window) || isHeating(app.view().snapshot.state)) noteActivity();
+        followUpdates();
+        return 0;
     case WM_APP_TRAY:
-        if (LOWORD(lParam) == WM_LBUTTONUP || LOWORD(lParam) == NIN_SELECT || LOWORD(lParam) == WM_LBUTTONDBLCLK) {
+        noteActivity();
+        if (LOWORD(lParam) == NIN_BALLOONUSERCLICK) {
+            if (hintIsUpdate) page = Page::puffy;
+            InvalidateRect(window, nullptr, FALSE);
+            showWindow(window);
+        } else if (LOWORD(lParam) == WM_LBUTTONUP || LOWORD(lParam) == NIN_SELECT || LOWORD(lParam) == WM_LBUTTONDBLCLK) {
             showWindow(window);
         } else if (LOWORD(lParam) == WM_RBUTTONUP || LOWORD(lParam) == WM_CONTEXTMENU) {
             showTrayMenu(window);
@@ -2722,7 +2977,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_APP_CLEANED:
         cleaningDoneNote = true;
         InvalidateRect(window, nullptr, FALSE);
-        if (!IsWindowVisible(window) || GetForegroundWindow() != window) {
+        if (settingsFile.config.cleaningNotice && (!IsWindowVisible(window) || GetForegroundWindow() != window)) {
             showTrayHint(L"Cleaning is done", L"Let the chamber cool until it's just warm, then wipe it out with a dry cotton swab.");
         }
         return 0;
@@ -2742,6 +2997,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     case WM_CLOSE:
         // The Stream Deck plugin needs Puffy running, so closing only hides the window.
         if (quitting) return DefWindowProcW(window, message, wParam, lParam);
+        if (settingsFile.config.closeQuits) {
+            quit(window);
+            return 0;
+        }
         ShowWindow(window, SW_HIDE);
         if (!loadSettings().trayHintShown) {
             changeSettings([](Saved& saved) { saved.trayHintShown = true; });
@@ -2810,9 +3069,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         Shell_NotifyIconW(NIM_DELETE, &trayIcon);
         PostQuitMessage(0);
         return 0;
-    default:
-        return DefWindowProcW(window, message, wParam, lParam);
     }
+    return DefWindowProcW(window, message, wParam, lParam);
 }
 
 }  // namespace
@@ -2854,6 +3112,7 @@ int uninstall() {
             if (name != L"backups" && name != L"remove-plugin") std::filesystem::remove_all(entry.path(), ignored);
         }
     }
+    std::filesystem::remove_all(std::filesystem::path(ipc::dataFolder()) / L"updates", ignored);
     // This exe can't delete itself while it runs, so a short-lived command does it after it exits.
     const auto folder = system::exePath().parent_path();
     if (system::isInstalledCopy()) {
@@ -2921,7 +3180,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
         std::filesystem::create_directories(ipc::dataFolder(), ignored);
         std::ofstream(ipc::dataFolder() + L"\\companion.path") << winrt::to_string(system::exePath().wstring());
     }
+    // Before anything connects, so the first session already uses them.
+    writeConfigIfMissing();
+    noteActivity();
+    updater.skip(loadSettings().updateTried);
+    readConfig(/*always=*/true);
+    updater.start(std::filesystem::path(ipc::dataFolder()) / L"updates", [] {
+        if (app.window) PostMessageW(app.window, WM_APP_REFRESH, 0, 0);
+    });
+    SetTimer(window, watchTimer, 2000, nullptr);
     pluginLink.start([](const PluginLink::Command& command) {
+        noteActivity();
         if (command.type == "start" && limits::isSlot(command.slot)) app.start(command.slot);
         if (command.type == "stop") app.stop();
         if (command.type == "addHeat") app.addHeat();
@@ -2948,6 +3217,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) 
         DispatchMessageW(&message);
     }
     app.window = nullptr;
+    updater.stop();
     pluginLink.stop();
     app.end();
     if (single) CloseHandle(single);

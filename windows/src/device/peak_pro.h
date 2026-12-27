@@ -149,6 +149,30 @@ struct PeakSettings {
     bool operator==(const PeakSettings&) const = default;
 };
 
+// How often to read the Peak. `PeakPro` keeps every pace within its limits.
+struct Polling {
+    using milliseconds = std::chrono::milliseconds;
+    using seconds = std::chrono::seconds;
+
+    // Heating is watched for the cutoff, so it's never read slowly.
+    // Puffy notices a session started on the Peak itself at its next read, and only then watches the
+    // cutoff. So `most` must stay well inside the time it takes to heat up.
+    static constexpr milliseconds least{500};
+    static constexpr milliseconds most{5000};
+    static constexpr milliseconds heatingLeast{200};
+    static constexpr milliseconds heatingMost{500};
+
+    milliseconds heating{300};
+    milliseconds normal{1000};
+    // Once nobody has used the Peak or Puffy for `idleAfter`.
+    milliseconds idle{1000};
+    seconds idleAfter{60};
+    seconds battery{3};
+    seconds settings{30};
+
+    bool operator==(const Polling&) const = default;
+};
+
 struct PeakSnapshot {
     enum class Connection { disconnected, connecting, connected };
     enum class Fault { none, tooHot, lostReadings, cleaningNotFollowed };
@@ -197,6 +221,9 @@ public:
     // Called on any thread after every change. Don't call back into PeakPro from it.
     void setObserver(Observer observer);
     PeakSnapshot snapshot() const;
+    void setPolling(Polling polling);
+    // Someone is using Puffy, so read at the normal pace again. Commands do this by themselves.
+    void noteUse();
 
     // Everything below blocks until the device has answered.
 
@@ -257,6 +284,8 @@ private:
     void stopPolling();
     // The delay until the next poll, or empty once disconnected.
     std::optional<std::chrono::milliseconds> poll();
+    std::chrono::milliseconds pace();
+    void pollNow();
     void stopForFault(PeakSnapshot::Fault fault);
 
     struct Backup {
@@ -299,12 +328,17 @@ private:
     std::mutex pollMutex_;
     std::condition_variable pollWake_;
     bool pollStop_ = false;
+    bool pollNow_ = false;
+    bool isIdlePace_ = false;
+    Polling pollingPace_;
     std::thread polling_;
 
     using Clock = std::chrono::steady_clock;
     std::atomic<Clock::rep> lastReading_{0};
     std::atomic<Clock::rep> lastSlowPoll_{0};
     std::atomic<Clock::rep> lastBatteryPoll_{0};
+    std::atomic<Clock::rep> lastUse_{0};
+    std::atomic<Clock::rep> lastStart_{0};
     std::atomic<int> failedPolls_{0};
     std::atomic<bool> isStarting_{false};
     // Lets a start in progress notice that it was cancelled.

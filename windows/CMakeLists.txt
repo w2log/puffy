@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(PuffyCompanion VERSION 0.4.0 LANGUAGES CXX RC)
+project(PuffyCompanion VERSION 0.4.1 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,6 +26,7 @@ add_library(puffycore STATIC
   src/device/peak_pro.cpp
   src/device/cleaning.cpp
   src/device/battery_learner.cpp
+  src/config/config.cpp
 )
 target_include_directories(puffycore PUBLIC src)
 target_link_libraries(puffycore PUBLIC bcrypt)
@@ -43,6 +44,10 @@ add_library(puffytransfer STATIC
   src/transfer/battery_file.cpp
 )
 target_link_libraries(puffytransfer PUBLIC puffycore windowsapp)
+
+add_library(puffyupdate STATIC src/update/release.cpp)
+target_include_directories(puffyupdate PUBLIC src)
+target_link_libraries(puffyupdate PUBLIC bcrypt windowsapp)
 
 add_executable(puffy-probe tools/probe.cpp)
 target_link_libraries(puffy-probe PRIVATE puffyble)
@@ -65,9 +70,9 @@ target_include_directories(puffysystem PUBLIC app ${CMAKE_BINARY_DIR}/generated)
 target_compile_definitions(puffysystem PRIVATE UNICODE _UNICODE)
 target_link_libraries(puffysystem PUBLIC advapi32 shell32 ole32 uuid)
 
-add_executable(puffy-companion WIN32 app/main.cpp app/plugin_link.cpp app/receive.cpp app/companion.rc)
+add_executable(puffy-companion WIN32 app/main.cpp app/plugin_link.cpp app/receive.cpp app/updater.cpp app/companion.rc)
 target_include_directories(puffy-companion PRIVATE app ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(puffy-companion PRIVATE puffyble puffytransfer puffyipc puffydeck puffysystem comdlg32 comctl32 version rpcrt4 gdiplus)
+target_link_libraries(puffy-companion PRIVATE puffyble puffytransfer puffyipc puffydeck puffysystem puffyupdate winhttp comdlg32 comctl32 version rpcrt4 gdiplus)
 target_compile_options(puffy-companion PRIVATE /bigobj)
 target_compile_definitions(puffy-companion PRIVATE UNICODE _UNICODE PUFFY_PLUGIN_VERSION="${PUFFY_PLUGIN_VERSION}")
 
@@ -125,9 +130,11 @@ add_executable(puffy-tests
   tests/cleaning_tests.cpp
   tests/transfer_tests.cpp
   tests/battery_tests.cpp
+  tests/config_tests.cpp
+  tests/update_tests.cpp
   app/plugin_link.cpp
 )
 target_include_directories(puffy-tests PRIVATE app)
 target_compile_options(puffy-tests PRIVATE /bigobj)
-target_link_libraries(puffy-tests PRIVATE puffycore puffytransfer puffyipc puffydeck windowsapp)
+target_link_libraries(puffy-tests PRIVATE puffycore puffytransfer puffyipc puffydeck puffyupdate windowsapp)
 add_test(NAME puffy-tests COMMAND puffy-tests)

@@ -95,6 +95,12 @@ void SimulatedPeak::setSilent(bool on) {
     silent_ = on;
 }
 
+void SimulatedPeak::pressButton() {
+    std::lock_guard lock(mutex_);
+    advance();
+    perform(ModeCommand::startHeating);
+}
+
 void SimulatedPeak::setCelsius(float celsius) {
     std::lock_guard lock(mutex_);
     celsius_ = celsius;

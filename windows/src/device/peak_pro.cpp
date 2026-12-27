@@ -82,6 +82,35 @@ PeakSnapshot PeakPro::snapshot() const {
     return snapshot_;
 }
 
+void PeakPro::setPolling(Polling polling) {
+    polling.heating = std::clamp(polling.heating, Polling::heatingLeast, Polling::heatingMost);
+    polling.normal = std::clamp(polling.normal, Polling::least, Polling::most);
+    polling.idle = std::clamp(polling.idle, Polling::least, Polling::most);
+    {
+        std::lock_guard lock(pollMutex_);
+        if (polling == pollingPace_) return;
+        pollingPace_ = polling;
+    }
+    pollNow();
+}
+
+void PeakPro::noteUse() {
+    lastUse_ = ticks(Clock::now());
+    {
+        std::lock_guard lock(pollMutex_);
+        if (!isIdlePace_) return;
+    }
+    pollNow();
+}
+
+void PeakPro::pollNow() {
+    {
+        std::lock_guard lock(pollMutex_);
+        pollNow_ = true;
+    }
+    pollWake_.notify_all();
+}
+
 void PeakPro::connect() {
     if (snapshot().connection != Connection::disconnected) return;
     stopPolling();
@@ -106,6 +135,7 @@ void PeakPro::connect() {
     lastReading_ = ticks(Clock::now());
     failedPolls_ = 0;
     update([](PeakSnapshot& s) { s.connection = Connection::connected; });
+    noteUse();
     startPolling();
 }
 
@@ -183,6 +213,9 @@ void PeakPro::begin(int slot, int stops) {
     const float seconds = client_.read(fields::profileTime(slot));
     if (!limits::allowsSeconds(seconds)) throw PeakError(PeakError::Kind::timeOutOfRange);
 
+    // Before the command, so a slow pace can't leave the first seconds of heating unwatched.
+    noteUse();
+    lastStart_ = ticks(Clock::now());
     client_.write(fields::selectedProfile, static_cast<int8_t>(slot));
     if (stops != stopCount_) throw PeakError(PeakError::Kind::stopped);
     update([&](PeakSnapshot& s) {
@@ -205,6 +238,7 @@ void PeakPro::begin(int slot, int stops) {
         stop();
         throw PeakError(PeakError::Kind::stopped);
     }
+    pollNow();
 }
 
 void PeakPro::stop() {
@@ -626,7 +660,10 @@ void PeakPro::startPolling() {
         while (true) {
             const auto pause = poll();
             std::unique_lock lock(pollMutex_);
-            if (!pause || pollWake_.wait_for(lock, *pause, [this] { return pollStop_; })) return;
+            if (!pause) return;
+            pollWake_.wait_for(lock, *pause, [this] { return pollStop_ || pollNow_; });
+            if (pollStop_) return;
+            pollNow_ = false;
         }
     });
 }
@@ -648,8 +685,12 @@ void PeakPro::stopPolling() {
 
 std::optional<std::chrono::milliseconds> PeakPro::poll() {
     try {
+        const auto before = snapshot().state;
         const float celsius = client_.read(fields::temperature);
         const auto state = readState();
+        if (state != before || isHeating(state)) lastUse_ = ticks(Clock::now());
+        // Lost readings count from here, not from a read at a slower pace.
+        if (isHeating(state) && !isHeating(before)) lastReading_ = ticks(Clock::now());
         const float target = client_.read(fields::target);
         lastReading_ = ticks(Clock::now());
         failedPolls_ = 0;
@@ -674,10 +715,15 @@ std::optional<std::chrono::milliseconds> PeakPro::poll() {
                 s.total.reset();
                 if (state != PeakState::unknown) s.stopUnconfirmed = false;
             });
-            if (lastSlowPoll_ == 0 || since(lastSlowPoll_) > 30s) {
+            Polling polling;
+            {
+                std::lock_guard lock(pollMutex_);
+                polling = pollingPace_;
+            }
+            if (lastSlowPoll_ == 0 || since(lastSlowPoll_) > polling.settings) {
                 readBattery();
                 readSettings();
-            } else if (since(lastBatteryPoll_) > 3s) {
+            } else if (since(lastBatteryPoll_) > polling.battery) {
                 readBatteryQuickly();
             }
         }
@@ -693,7 +739,20 @@ std::optional<std::chrono::milliseconds> PeakPro::poll() {
             stopForFault(PeakSnapshot::Fault::lostReadings);
         }
     }
-    return isHeating(snapshot().state) ? 300ms : 1000ms;
+    return pace();
+}
+
+std::chrono::milliseconds PeakPro::pace() {
+    const auto s = snapshot();
+    std::lock_guard lock(pollMutex_);
+    isIdlePace_ = false;
+    // Cleaning counts readings, so it never goes slower than usual.
+    if (isHeating(s.state)) return s.cleaningCelsius ? std::min(pollingPace_.heating, Polling{}.heating) : pollingPace_.heating;
+    // The state can take a moment to change after a start, and cleaning is watched all the way.
+    if (s.cleaningCelsius || since(lastStart_) < 10s) return std::min(pollingPace_.normal, Polling{}.normal);
+    if (since(lastUse_) < pollingPace_.idleAfter) return pollingPace_.normal;
+    isIdlePace_ = true;
+    return pollingPace_.idle;
 }
 
 void PeakPro::stopForFault(PeakSnapshot::Fault fault) {

@@ -66,6 +66,31 @@ void fail(const std::wstring& message) {
     TaskDialogIndirect(&dialog, nullptr, nullptr, nullptr);
 }
 
+// Started by Puffy itself, which has already asked or found a quiet moment. No dialogs, and choices like
+// starting with Windows stay as they are.
+int update(bool showWindow) {
+    const auto folder = system::installFolder();
+    const auto exe = folder / system::exeName;
+    const auto companion = payload(companionResource);
+    const auto plugin = payload(pluginResource);
+    std::error_code error;
+    if (!std::filesystem::exists(exe, error)) return 1;
+    system::closeRunningCopy(15000);
+    // Windows doesn't replace a program that's still closing.
+    bool written = false;
+    for (int attempt = 0; attempt < 60 && !written; ++attempt) {
+        if (attempt > 0) Sleep(500);
+        written = write(exe, companion);
+    }
+    if (written) {
+        write(folder / pluginFile, plugin);
+        system::registerUninstall(folder, PUFFY_VERSION_WIDE, (companion.size + plugin.size) / 1024 + 1);
+    }
+    // The old copy, if it couldn't be replaced.
+    ShellExecuteW(nullptr, L"open", exe.c_str(), showWindow ? nullptr : L"--background", folder.c_str(), SW_SHOWNORMAL);
+    return written ? 0 : 1;
+}
+
 std::wstring heading() {
     const auto installed = system::installedVersion();
     if (installed.empty()) return L"Install Puffy Companion";
@@ -75,8 +100,10 @@ std::wstring heading() {
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const std::wstring_view arguments = commandLine ? commandLine : L"";
+    if (arguments.find(L"--update") != std::wstring_view::npos) return update(arguments.find(L"--show") != std::wstring_view::npos);
     const auto folder = system::installFolder();
     const auto exe = folder / system::exeName;
 

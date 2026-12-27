@@ -57,7 +57,7 @@ You use Puffy at your own risk, and it may affect your warranty.
 
 No tracking, no ads, no data collection, no telemetry. Puffy has no account, and your sessions, profiles and settings stay on your device.
 
-If a future feature needs the internet, it will follow this same policy.
+Puffy Companion checks GitHub for updates, and sends nothing about you or your Peak when it does. You can turn that off in its [config file](docs/windows.md#config-file). If a future feature needs the internet, it will follow this same policy.
 
 ## Repository
 

@@ -20,6 +20,35 @@ Uninstall from Apps & features. It removes the Stream Deck plugin too, and can a
 
 **Clean** warms the empty chamber to 300, 325 or 350 °F for 30 seconds, like Puffy on iOS. It lends profile 4 for that and puts it back afterwards, with a backup in `%LOCALAPPDATA%\Puffy\backups` in case Puffy or Windows stops first. If the Peak heats more than 3 °F past the cleaning temperature, Puffy stops it. +10 °F is off while cleaning, also on Stream Deck. The Clean key starts one from Stream Deck; with no dialog to ask whether the chamber is empty, it takes a 2-second hold.
 
+## Updates
+
+Puffy Companion checks GitHub for a new version half a minute after it starts, then once a day. By default it updates itself: it downloads `PuffySetup.exe`, checks it against the SHA-256 GitHub lists for it, and installs it when the window is closed and nothing has been used for 5 minutes. It then starts again in the notification area. It never installs while the Peak heats or cleans, or while profiles are moving to or from a phone. If an update fails, the old version starts again and Puffy doesn't retry that one by itself.
+
+**Settings**, then **Puffy ›**, shows the version, checks right away and installs without waiting. `mode` in the config file turns this into a notification only, or off. The check sends GitHub nothing about you, your PC or your Peak, though GitHub sees your IP address, like any website. The downloads aren't code-signed, so the checksum proves the file is the one on GitHub, not who made it.
+
+`puffy-companion.exe` on its own, without installing, only says when there's an update. Version 0.4.0 and older don't check, so install the next one by hand. Stream Deck still asks before it updates the plugin.
+
+## Config file
+
+**Settings**, **Puffy ›**, **Edit config file** opens `%LOCALAPPDATA%\Puffy\config.ini`. Puffy uses changes as soon as the file is saved, and lists any line it can't use on that same page. Delete a line to get its default back.
+
+| Section | Setting | Default | What it does |
+|---|---|---|---|
+| `polling` | `default` | 1000 | Milliseconds between reads while connected and not heating, 500 to 5000 |
+| | `idle` | 1000 | The same once Puffy and the Peak haven't been used for a while, 500 to 5000 |
+| | `idle_after` | 60 | How long that while is, in seconds, 10 to 3600 |
+| | `heating` | 300 | Milliseconds between reads while heating, 200 to 500 |
+| | `battery` | 3 | Seconds between battery reads, 1 to 600 |
+| | `device_settings` | 30 | Seconds between reads of the lights, charge limit and other settings, 10 to 3600 |
+| `connection` | `reconnect` | 3 | Seconds between tries when the Peak is out of reach, 1 to 300 |
+| | `search` | 6 | Seconds **Find Peak** searches, 3 to 30 |
+| `updates` | `mode` | automatic | `automatic`, `notify` or `off` |
+| | `check_every` | 24 | Hours between checks, 1 to 720 |
+| `window` | `close_button` | hide | `hide` keeps Puffy in the notification area, `quit` closes it |
+| `notifications` | `cleaning_done` | on | Says when cleaning is done, `on` or `off` |
+
+The polling limits are there for safety: Puffy can only watch a session started on the Peak itself once a read has noticed it. The temperature and time limits and the 600 °F cutoff can't be changed here.
+
 ## Saved profiles
 
 **Saved ›** in the window, or **Saved profiles** when no Peak is connected, lists profiles kept on this PC in `%LOCALAPPDATA%\Puffy\profiles.json`, in the same format as Puffy on iPhone. **Put on Peak** replaces one of the four profiles on the device with it: name, temperature, time, vapor control, boost and lights, with the same limits as everything else. Click one to edit it here: **Save** changes it, and **Save as New** keeps the edited one as another saved profile, with a new ID.
@@ -66,9 +95,11 @@ The code is in [`windows`](../windows).
 | `src/device/lights.cpp` | Profile lights: zones, themes and both ways the Peak stores them |
 | `src/transfer` | Moving profiles to and from Puffy on iPhone: the exchange both ways and its crypto (BCrypt), the Bluetooth link to the iPhone, and `profiles.json` |
 | `src/device/cleaning.cpp` | Cleaning: borrowing profile 4, watching the heater, and putting the profile back |
+| `src/config` | Reading `config.ini` |
+| `src/update` | Finding a newer release on GitHub and checking its setup |
 | `src/ipc` | The named pipe between the companion and the plugin |
 | `src/deck` | The layout builder: device shapes, layouts and the Stream Deck profile file (a small zip writer) |
-| `app` | The window, plain Win32 drawn with GDI, and its side of the plugin link. `system.cpp` handles starting with Windows, the Start menu and Apps & features; `setup.cpp` is the installer |
+| `app` | The window, plain Win32 drawn with GDI, and its side of the plugin link. `system.cpp` handles starting with Windows, the Start menu and Apps & features; `setup.cpp` is the installer, and `updater.cpp` downloads updates |
 | `streamdeck` | The plugin: `plugin.cpp`, its manifest, settings page, dial layout and icons |
 | `tools/probe.cpp` | `puffy-probe`, a read-only command-line tool for trying a real Peak Pro |
 | `tests` | Ports of PuffyKit's protocol tests, plus client tests against a fake Peak |

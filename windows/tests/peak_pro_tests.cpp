@@ -308,3 +308,43 @@ TEST(chargeLimit) {
     CHECK(!peak.snapshot().chargeLimit);
     CHECK(peak.snapshot().canLimitCharge);
 }
+
+TEST(slowPollingStillNoticesHeatingInTime) {
+    SimulatedPeak device;
+    PeakPro peak(device);
+    // Far over the limits, so PeakPro has to bring them back.
+    peak.setPolling({.heating = 60s, .normal = 60s, .idle = 60s, .idleAfter = 0s});
+    peak.connect();
+    waitUntil(peak, "polled", [](const PeakSnapshot& s) { return s.celsius.has_value(); });
+    std::this_thread::sleep_for(1s);
+    device.pressButton();
+    waitUntil(peak, "heating shows", [](const PeakSnapshot& s) { return isHeating(s.state); }, 6s);
+    const float before = *peak.snapshot().celsius;
+    waitUntil(peak, "it reads faster while heating", [&](const PeakSnapshot& s) { return *s.celsius != before; }, 1500ms);
+    CHECK(peak.snapshot().fault == PeakSnapshot::Fault::none);
+    peak.stop();
+}
+
+TEST(startingWakesSlowPolling) {
+    SimulatedPeak device;
+    PeakPro peak(device);
+    peak.setPolling({.normal = 5s, .idle = 5s, .idleAfter = 0s});
+    peak.connect();
+    waitUntil(peak, "polled", [](const PeakSnapshot& s) { return s.celsius.has_value(); });
+    peak.start(1);
+    waitUntil(peak, "heating shows", [](const PeakSnapshot& s) { return isHeating(s.state); }, 1500ms);
+    peak.stop();
+}
+
+TEST(usingPuffyEndsTheIdlePace) {
+    SimulatedPeak device;
+    PeakPro peak(device);
+    peak.setPolling({.normal = 500ms, .idle = 5s, .idleAfter = 0s});
+    peak.connect();
+    waitUntil(peak, "polled", [](const PeakSnapshot& s) { return s.celsius.has_value(); });
+    std::this_thread::sleep_for(500ms);
+    device.pressButton();
+    peak.noteUse();
+    waitUntil(peak, "heating shows", [](const PeakSnapshot& s) { return isHeating(s.state); }, 1500ms);
+    peak.stop();
+}

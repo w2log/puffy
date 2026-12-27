@@ -164,6 +164,8 @@ void PeakPro::startCleaning(float fahrenheit) {
             cleaning_ = CleaningRun{celsius, stops, Clock::now()};
         }
         update([&](PeakSnapshot& s) { s.cleaningCelsius = celsius; });
+        noteUse();
+        pollNow();
 
         const float stored = client_.read(temperatureField);
         if (!limits::allowsCleaningFahrenheit(temperature::fahrenheit(stored))) {

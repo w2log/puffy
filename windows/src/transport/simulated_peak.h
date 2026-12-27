@@ -35,6 +35,8 @@ public:
     void setIgnoresStop(bool on);
     void setSilent(bool on);
     void setCelsius(float celsius);
+    // Starts the selected profile, like the button on the Peak.
+    void pressButton();
     // Firmware that won't heat below this, not even when the session target says so.
     void setMinimumTarget(float celsius);
     PeakState currentState();
