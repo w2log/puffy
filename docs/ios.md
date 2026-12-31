@@ -4,8 +4,6 @@ Puffy for iPhone controls a Puffco Peak Pro over Bluetooth. It's native, built f
 
 It isn't on the App Store. You install it yourself with AltStore, SideStore or another sideloading tool. [Jump to installing](#installing).
 
-> Puffy is an independent project. It isn't made, approved or supported by Puffco. It controls a heater, so read [Safety](../README.md#safety) before you use it.
-
 <!-- SCREENSHOTS: add the images to docs/screenshots/, then uncomment.
 <p>
   <img src="screenshots/session.png" width="240" alt="Session screen with temperature, profiles and battery">
@@ -21,7 +19,7 @@ It isn't on the App Store. You install it yourself with AltStore, SideStore or a
 
 ## What you need
 
-- **A Peak Pro.** Puffy is tested on a first-generation Peak Pro with firmware AW. Others may work but haven't been tried. Firmware older than AB and the Puffco Proxy aren't supported.
+- **A Peak Pro.** Puffy is tested on a first-generation Peak Pro with firmware AW. The Puffco Proxy is supported but hasn't been tested yet. Other models may work but haven't been tried. Firmware older than AB isn't supported.
 - **An iPhone with iOS 17 or later.** The layout also adapts to the iPhone Duo, open or closed.
 - **An Apple Account** to sign the app. A free one works, with [some limits](#free-apple-accounts).
 
@@ -101,7 +99,7 @@ Puffy then shows up under My Apps, where you also get its updates.
 
 ### Directly from a computer
 
-1. Download the `.ipa` file from the [latest release](https://github.com/w2log/puffy/releases/latest).
+1. Download the `.ipa` file from the [latest iPhone release](https://github.com/w2log/puffy/releases?q=iphone&expanded=true).
 2. Connect your iPhone with a cable and open [iloader](https://iloader.app) (Windows, Mac, Linux) or [Sideloadly](https://sideloadly.io) (Windows, Mac).
 3. Sign in with your Apple Account, choose the `.ipa` and install it.
 
@@ -151,16 +149,3 @@ Choose your team under Signing & Capabilities for both targets. The Simulator ha
 ```sh
 cd PuffyKit && swift test
 ```
-
-## Releasing
-
-[`.github/workflows/ios-release.yml`](../.github/workflows/ios-release.yml) runs on a Mac on GitHub. It tests PuffyKit, builds an unsigned `Puffy-<version>.ipa`, publishes it as the latest release, and adds the version to `source.json` so AltStore and SideStore offer the update. The sideloading tool signs the app with the user's own Apple Account, so no certificate is needed.
-
-Raise `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `ios/project.yml`, commit, then push an annotated tag that matches. Its message becomes the release notes and the update text in AltStore:
-
-```sh
-git tag -a ios-v0.6.2 -m "What changed in this version."
-git push origin ios-v0.6.2
-```
-
-The workflow stops if the tag and `project.yml` disagree. Run it by hand from the Actions tab to build without releasing; the `.ipa` is then kept as a workflow artifact.
